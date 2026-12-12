@@ -36,6 +36,6 @@ assert.match(print,/data-print79-void/,'Printing button exists');
 assert.match(print,/askVoidReason/,'Reason is required');
 assert.match(queue,/length\(trim\(COALESCE\(o\.awb,''\)\)\)>0/,'Voided airway bill disappears from printed tab');
 assert.match(queue,/activeHistory/,'Old labels and queues ignored after void');
-assert.match(gateway,/handleJtPrintWorkflowV2/,'Production routes waybill void');
+assert.match(gateway,/dispatchPreviewJtShipment\(request,env\)/,'Production routes waybill void via the private Preview entrypoint');
 assert.match(queue,/STORE_ISOLATION/,'Tenant/store isolation preserved');
 console.log('PASS: selected server periods, 6-column UI, drag and drop, protected audited J&T void, code parses');

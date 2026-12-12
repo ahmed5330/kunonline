@@ -24,7 +24,8 @@ const android=read('android/app/src/main/java/com/kunonline/callerid/CustomerSer
 const nativePrinting=read('android/app/src/main/java/com/kunonline/callerid/KunSystemSections.kt');
 
 assert.match(gateway,/Keep queue, official printing, and void on the SAME canonical D1/);
-assert.match(gateway,/handleJtPrintWorkflowV2\(\{request,env:dataEnv,ctx,delegate,me\}\)/);
+assert.match(gateway,/if\(isJtShipmentPost\(request\)\)return dispatchPreviewJtShipment\(request,env\)/);
+assert.match(read('src/jt-preview-shipment.js'),/handleJtPrintWorkflowV2\(\{request,env,ctx,delegate,me\}\)/);
 assert.match(backend,/JT_OFFICIAL_HANDOFF_REQUIRED/, 'State-only shipping must be rejected');
 assert.match(board,/KunPrintingV79\?\.shipById/,'Customer Service drag uses real handoff');
 assert.match(drawer,/KunPrintingV79\.shipById/,'Details drawer uses real handoff');

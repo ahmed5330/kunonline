@@ -13,7 +13,7 @@ import {handleProductionMobileOrderGuard} from './production-mobile-order-guard.
 import {handleProductionCallerJntEdit} from './production-caller-jnt-edit.js';
 import {handleProductionJntShippingEdit} from './production-jnt-shipping-edit.js';
 import {handleProductionPrintingQueue} from './production-printing-queue.js';
-import {handleJtPrintWorkflowV2} from './jt-print-workflow-v2.js';
+import {isJtShipmentPost,dispatchPreviewJtShipment} from './jt-preview-shipment.js';
 import {handleInternalCollaboration} from './internal-collaboration.js';
 import {handleCollaborationOrderSearch} from './internal-collaboration-order-search.js';
 import {handleMobileOrderSearch} from './mobile-global-order-search.js';
@@ -274,23 +274,11 @@ export default {
     const callerJntEdit=await handleProductionCallerJntEdit({request,env:dataEnv,ctx,delegate});
     if(callerJntEdit)return callerJntEdit;
 
-    // Keep queue, official printing, and void on the SAME canonical D1 and
-    // current workflow implementation as the Customer Service / Printing views.
-    // Forwarding only queue/print to an older Preview service version can leave
-    // confirmed orders stuck or write the shipping transition through a
-    // different implementation. No carrier action occurs without an explicit POST.
-    if(/^\/api\/jt\/shipments\/[^/]+(?:\/(?:print|void))?$/.test(new URL(request.url).pathname)&&request.method==='POST'){
-      try{
-        const identityUrl=new URL('/api/me',request.url);
-        const identityResponse=await delegate.fetch(new Request(identityUrl.toString(),{method:'GET',headers:request.headers}));
-        const me=await identityResponse.json().catch(()=>({}));
-        if(!identityResponse.ok||!me?.role)return new Response(JSON.stringify({error:'محتاج تسجّل دخول',code:'AUTH_REQUIRED'}),{status:401,headers:{'Content-Type':'application/json'}});
-        const result=await handleJtPrintWorkflowV2({request,env:dataEnv,ctx,delegate,me});
-        if(result)return result;
-      }catch(error){
-        return new Response(JSON.stringify({error:error?.message||'تعذر تنفيذ إجراء J&T',code:error?.code||'JT_SHIPPING_WORKFLOW_ERROR'}),{status:Number(error?.status)>=400&&Number(error.status)<600?Number(error.status):500,headers:{'Content-Type':'application/json; charset=utf-8'}});
-      }
-    }
+    // Keep queue, official printing, and void on the SAME canonical D1
+    // and credential context, using the current durable-claim workflow.
+    // Never send these POSTs through the legacy Preview HTTP handler or retry
+    // locally: a lost response may already have committed a carrier action.
+    if(isJtShipmentPost(request))return dispatchPreviewJtShipment(request,env);
 
     const hrDirectory=await handleHRDirectory({request,env:dataEnv,ctx,delegate:delegate});if(hrDirectory)return hrDirectory;
     const documentSettings=await handleDocumentSettings({request,env:dataEnv,ctx,delegate:delegate});if(documentSettings)return documentSettings;

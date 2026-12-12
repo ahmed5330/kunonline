@@ -1,3 +1,5 @@
+import {WorkerEntrypoint} from 'cloudflare:workers';
+import {runPreviewJtShipment} from './jt-preview-shipment.js';
 import {handleHRDirectory} from './hr-directory.js';
 import {handleDocumentSettings} from './document-settings.js';
 import {guardSessionRequest} from './session-request-guard.js';
@@ -160,4 +162,12 @@ export class SyncEntrypoint extends BaseSyncEntrypoint {
     return upstream;
   }
   async health(){return {...await super.health(),clarity:'connected-store-snapshots-every-12h'};}
+}
+
+// Private named service entrypoint. The default HTTP handler is not used for
+// shipment POSTs dispatched by Production. Only this Worker's own env is used.
+export class JtShipmentEntrypoint extends WorkerEntrypoint {
+  async runShipment(request){
+    return runPreviewJtShipment({request,env:this.env,ctx:this.ctx,delegate:app});
+  }
 }
