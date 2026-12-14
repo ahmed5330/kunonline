@@ -280,8 +280,8 @@
     if(button.hidden===visible)button.hidden=!visible;
     const display=visible?'':'none';
     if(button.style.display!==display)button.style.display=display;
-    button.setAttribute('aria-hidden',visible?'false':'true');
-    button.tabIndex=visible?0:-1;
+    const wantAria=visible?'false':'true';if(button.getAttribute('aria-hidden')!==wantAria)button.setAttribute('aria-hidden',wantAria);
+    if(button.tabIndex!==(visible?0:-1))button.tabIndex=visible?0:-1;
   }
   const observer=new MutationObserver(()=>{
     if(active()&&!document.getElementById('kunFaosWorkspace'))queueMicrotask(mount);
