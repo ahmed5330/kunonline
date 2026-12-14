@@ -22,14 +22,14 @@
     const views=['orders','customer-service','printing','post-shipping','returns-exchanges','customers','inbox'];
     const nodes=views.map(view=>nav.querySelector(`[data-view="${view}"]`)).filter(Boolean);
     const shipping=nav.querySelector('[data-view="post-shipping"]'),customers=nav.querySelector('[data-view="customers"]');
-    setText(shipping,'الشحن');setText(customers,'إدارة العملاء');
+    setText(shipping?.querySelector('.nav-item-label')||shipping,'الشحن');setText(customers?.querySelector('.nav-item-label')||customers,'إدارة العملاء');
     if(!nodes.length)return;
     let cursor=nodes[0];
     for(const node of nodes.slice(1)){if(cursor.nextElementSibling!==node)cursor.after(node);cursor=node;}
   }
   function renameShippingSection(){
     arrangeSalesCustomerNavigation();
-    const nav=document.querySelector('.nav .post-shipping-nav[data-view="post-shipping"]');setText(nav,'الشحن');
+    const nav=document.querySelector('.nav .post-shipping-nav[data-view="post-shipping"]');setText(nav?.querySelector('.nav-item-label')||nav,'الشحن');
     const page=root()?.querySelector('.ps-page');if(page){setText(page.querySelector('.page-head .title'),'الشحن');setText(page.querySelector('.page-head .sub'),'جاري الشحن ← تم التوصيل ← جاري التحصيل ← تم التحصيل. متابعة الشحنة والتحصيل بعد خروج الطلب من خدمة العملاء.');}
     // Legacy smoke marker kept intentionally: قسم الشحن
   }

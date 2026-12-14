@@ -90,7 +90,7 @@
   function mountUndo(){
     ensureStyle();
     const source=ensureSource();if(!source)return;
-    source.classList.add('kun106-undo-source');
+    if(!source.classList.contains('kun106-undo-source'))source.classList.add('kun106-undo-source');
     window.KunSectionReloadV57?.ensure?.();
     const head=pageHead();if(!head){document.getElementById('kunUndo106Top')?.remove();return;}
     renderUndoProxy(source,head);
@@ -186,7 +186,7 @@
     setInterval(()=>{if(document.visibilityState==='visible'&&dashboardActive())refreshDashboardFromMeta({force:false,quiet:true});},AUTO_MS);
 
     const observer=new MutationObserver(scheduleMount);
-    observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','disabled']});
+    observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','disabled']});
 
     document.addEventListener('click',event=>{
       const nav=event.target.closest?.('.nav button[data-view="dashboard"]');

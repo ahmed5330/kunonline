@@ -262,7 +262,7 @@
     // Only guarded refreshCollected may install a collected-profit response.
   }
   window.fetch=async function(...args){
-    const response=await nativeFetch(...args);try{const input=args[0],url=typeof input==='string'?input:input?.url||'',path=new URL(url,location.origin).pathname;if(path==='/api/dashboard'||path==='/api/accounting/collected-profit')response.clone().json().then(data=>capture(path,data)).catch(()=>{});}catch{}return response;
+    const response=await nativeFetch(...args);try{const input=args[0],url=typeof input==='string'?input:input?.url||'',path=new URL(url,location.origin).pathname;if(path==='/api/dashboard'||path==='/api/accounting/collected-profit')response.clone().json().then(data=>{if(!args[1]?.signal?.aborted)capture(path,data);}).catch(()=>{});}catch{}return response;
   };
   function hook(){
     style();const root=$('#root');if(root)new MutationObserver(()=>{if(active())schedule(55);}).observe(root,{childList:true,subtree:true});

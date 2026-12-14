@@ -7,9 +7,9 @@ import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
 
 const base=new URL('../public/v2/',import.meta.url);
-const [index,app,groups,permissions,persistence,css]=await Promise.all([
+const [index,app,groups,permissions,persistence,css,claims]=await Promise.all([
  'index.html','app-v3.js','modules-v90-sidebar-groups.js',
- 'modules-v51-permission-navigation.js','modules-v97-view-persistence-v976.js','kun-v17.css'
+ 'modules-v51-permission-navigation.js','modules-v97-view-persistence-v976.js','kun-v17.css','modules-v105-customer-service-claim.js'
 ].map(path=>readFile(new URL(path,base),'utf8')));
 const htmlNav=index.match(/<nav class="nav">([\s\S]*?)<\/nav>/)?.[1];
 assert.ok(htmlNav&&htmlNav.includes('data-view="inventory"'),'Real V2 nav markup is required');
@@ -26,7 +26,8 @@ const srcs={
  '/v2/app-v3.js':app,
  '/v2/modules-v97-view-persistence-v976.js':persistence,
  '/v2/modules-v51-permission-navigation.js':permissions,
- '/v2/modules-v90-sidebar-groups.js':groups
+ '/v2/modules-v90-sidebar-groups.js':groups,
+ '/v2/modules-v105-customer-service-claim.js':claims
 };
 const server=createServer((req,res)=>{
  if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(fixture);return;}
@@ -124,6 +125,13 @@ try{
  assert.equal(await active(),'campaigns');
  assert.equal(await groupOpen('growth'),true);
  assert.equal(await groupOpen('stock'),false);
+ // Load the real v105 alongside the real v90 and exercise repeated scans.
+ await evalJs('new Promise((resolve,reject)=>{const script=document.createElement("script");script.src="/v2/modules-v105-customer-service-claim.js";script.onload=resolve;script.onerror=reject;document.head.appendChild(script);})');
+ await waitFor('!!window.KunCustomerServiceClaimV105','v105 loaded');
+ await sleep(250);
+ assert.equal(await evalJs('["post-shipping","customers"].every((view,i)=>{const b=document.querySelector(`.nav button[data-view="${view}"]`);return !!b?.querySelector(".nav-item-icon svg")&&b.querySelector(".nav-item-label")?.textContent===["الشحن","إدارة العملاء"][i]})'),true,'v105 route labels must retain their v90 icons');
+ assert.equal(await evalJs('(()=>{const buttons=["post-shipping","customers"].map(view=>document.querySelector(`.nav button[data-view="${view}"]`));const icons=buttons.map(b=>b.querySelector(".nav-item-icon"));let count=0;const observer=new MutationObserver(r=>count+=r.length);buttons.forEach(b=>observer.observe(b,{subtree:true,childList:true,characterData:true}));for(let i=0;i<20;i++)window.KunCustomerServiceClaimV105.scan();count+=observer.takeRecords().length;observer.disconnect();return count===0&&icons.every((icon,i)=>icon===buttons[i].querySelector(".nav-item-icon"))})()'),true,'Repeated v105 scans must preserve icon identity and produce zero child/text writes');
+ await evalJs('window.KunCustomerServiceClaimV105.stop()');
  assert.deepEqual(await evalJs('window.__navErrors'),[]);
  console.log('Sidebar navigation browser fixture PASSED: inventory→sales and every grouped subsection ('+examined+' routes), independent accordion toggles, permissions, dashboard, mobile.');
 }finally{
