@@ -109,9 +109,10 @@
   }
   function schedule(delay=40){clearTimeout(timer);timer=setTimeout(decorate,delay);}
   window.fetch=async function(...args){
-    const response=await nativeFetch(...args);try{const input=args[0],url=typeof input==='string'?input:input?.url||'',path=new URL(url,location.origin).pathname;if(path==='/api/dashboard')response.clone().json().then(d=>{if(d?.ok){lastData=d;schedule(25);}}).catch(()=>{});}catch{}return response;
+    const response=await nativeFetch(...args);try{const input=args[0],url=typeof input==='string'?input:input?.url||'',path=new URL(url,location.origin).pathname;if(path==='/api/dashboard')response.clone().json().then(d=>{if(d?.ok&&!args[1]?.signal?.aborted){lastData=d;schedule(25);}}).catch(()=>{});}catch{}return response;
   };
   function hook(){
+    document.addEventListener('change',e=>{if(e.target?.id==='storeBtn'){lastData=null;scopedTrend=null;}},true);
     style();const root=$('#root');if(root)new MutationObserver(()=>schedule(45)).observe(root,{childList:true,subtree:true});
     document.addEventListener('click',e=>{const jump=e.target.closest?.('[data-dx-jump]');if(jump){e.preventDefault();$(`[data-dash-section="${jump.dataset.dxJump}"]`)?.scrollIntoView({behavior:'smooth',block:'start'});return;}if(e.target.closest?.('.nav button[data-view="dashboard"]'))schedule(240);});
     setTimeout(decorate,350);
