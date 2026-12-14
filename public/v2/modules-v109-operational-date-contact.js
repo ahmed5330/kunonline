@@ -61,12 +61,15 @@
     const selected=stateFor(view);
     for(const button of (bar.querySelectorAll?.('[data-kun-period]')||[])){
       const on=button.dataset.kunPeriod===selected.period;
-      button.classList.toggle('active',on);
-      button.setAttribute?.('aria-pressed',String(on));
-      button.style?.setProperty?.('background-color',on?'var(--chrome-bg,#0e5095)':'','important');
-      button.style?.setProperty?.('color',on?'#fff':'','important');
+      if(button.dataset.kunPeriodOn!==(on?'1':'0')){
+        button.dataset.kunPeriodOn=on?'1':'0';
+        button.classList.toggle('active',on);
+        button.setAttribute?.('aria-pressed',String(on));
+        button.style?.setProperty?.('background-color',on?'var(--chrome-bg,#0e5095)':'','important');
+        button.style?.setProperty?.('color',on?'#fff':'','important');
+      }
     }
-    const custom=bar.querySelector?.('.kun-op-custom');if(custom)custom.hidden=selected.period!=='custom';
+    const custom=bar.querySelector?.('.kun-op-custom');if(custom&&custom.hidden!==(selected.period==='custom'))custom.hidden=selected.period==='custom';
   }
   function toolbar(view,page){
     let bar=page.querySelector(':scope > .kun-op-date-filter');if(bar){syncToolbar(bar,view);return bar;}const state=stateFor(view);bar=document.createElement('div');bar.className='kun-op-date-filter';bar.dataset.kunOperationalPeriod=view;
@@ -91,10 +94,10 @@
   async function apply(view=activeView()){
     if(!VIEWS.has(view))return;const page=currentPage(view);if(!page)return;ensureStyle();const bar=toolbar(view,page),state=stateFor(view),[from,to]=rangeFor(state.period,state.from,state.to),nodes=nodesFor(view,page);let visible=0;
     if(view==='customer-service'){
-      for(const node of nodes){node.classList.remove('kun-op-date-hidden');visible++;}
+      for(const node of nodes){if(node.classList.contains('kun-op-date-hidden'))node.classList.remove('kun-op-date-hidden');visible++;}
     }else{
       const map=await orderMap();if(activeView()!==view||currentPage(view)!==page)return;
-      for(const node of nodesFor(view,page)){const id=orderIdFor(node),date=dateFromNode(node)||map.get(id)||'';if(date)node.dataset.orderDate=date;const show=state.period==='all'||!date||(date>=from&&date<=to);node.classList.toggle('kun-op-date-hidden',!show);if(show)visible++;}
+      for(const node of nodesFor(view,page)){const id=orderIdFor(node),date=dateFromNode(node)||map.get(id)||'';if(date&&node.dataset.orderDate!==date)node.dataset.orderDate=date;const show=state.period==='all'||!date||(date>=from&&date<=to);if(node.classList.contains('kun-op-date-hidden')!==!show)node.classList.toggle('kun-op-date-hidden',!show);if(show)visible++;}
     }
     refreshCounts(view,page);const counter=bar.querySelector('.kun-op-date-count');const text=state.period==='all'?`${visible} أوردر · كل الفترات`:`${visible} أوردر · ${from}${to!==from?` ← ${to}`:''}`;if(counter&&counter.textContent!==text)counter.textContent=text;
   }
@@ -104,11 +107,11 @@
   function paintClaimNames(){root()?.querySelectorAll('[data-cs-order]').forEach(card=>{const id=String(card.dataset.csOrder||''),info=claimNames.get(id),badge=card.querySelector('.cs-claim-badge');if(!info||!badge)return;const html=`جاري الاتصال بواسطة: <b>${esc(info.name||'عضو من الفريق')}</b>${info.mine?' <span style="opacity:.7">(أنت)</span>':''}`;if(badge.innerHTML!==html)badge.innerHTML=html;});}
   async function syncClaimNames(){if(activeView()!=='customer-service'||Date.now()-claimsAt<4000)return;claimsAt=Date.now();const client=await cid();if(!client)return;const sid=String(root()?.querySelector('.cs-store-tab.active[data-cs-store]')?.dataset.csStore||'');try{const r=await fetch(`/api/customer-service/claims?clientId=${encodeURIComponent(client)}${sid?`&storeId=${encodeURIComponent(sid)}`:''}`,{credentials:'include'});if(!r.ok)return;const d=await r.json();for(const item of d.orders||[]){if(item.claim)claimNames.set(String(item.orderId),item.claim);else claimNames.delete(String(item.orderId));}paintClaimNames();}catch{}}
   function scan(){const view=activeView();if(view==='customer-service'&&!csInitialReloadDone&&window.KunCustomerServiceV31?.render){csInitialReloadDone=true;reloadCustomerService();return;}if(VIEWS.has(view))apply(view);if(view==='customer-service'){syncClaimNames();paintClaimNames();}}
-  function scheduleScan(){if(scanQueued)return;scanQueued=true;setTimeout(()=>{scanQueued=false;scan();},40);}
+  function scheduleScan(){if(scanQueued)return;scanQueued=true;setTimeout(()=>{scanQueued=false;scan();},200);}
   window.addEventListener('kun:customer-service-contact-claimed',event=>{const d=event.detail||{},id=String(d.orderId||'');if(id&&d.claim)claimNames.set(id,d.claim);paintClaimNames();});
   window.addEventListener('kun:customer-service-contact-saved',event=>{const d=event.detail||{},id=String(d.orderId||'');if(!id)return;if(d.claim)claimNames.set(id,d.claim);paintClaimNames();});
   window.addEventListener('kun:customer-service-contact-released',event=>{claimNames.delete(String(event.detail?.orderId||''));scheduleScan();});
   document.addEventListener('click',event=>{if(event.target.closest?.('.nav button[data-view]'))setTimeout(scheduleScan,80);});
-  new MutationObserver(scheduleScan).observe(document.body,{childList:true,subtree:true});ensureStyle();scan();
+  new MutationObserver(scheduleScan).observe(document.getElementById('root')||document.body,{childList:true,subtree:true});ensureStyle();scan();
   window.KunOperationalDateContactV109={version:'109.2',apply,rangeFor,stateFor,customerServiceRange,reloadCustomerService,release,syncClaimNames};document.documentElement.dataset.kunOperationalDateContact='v109.1-ready';
 })();
