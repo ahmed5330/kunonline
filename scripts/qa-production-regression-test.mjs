@@ -41,7 +41,7 @@ assert.equal((await result.json()).costs.shipping,0);assert.deepEqual(binds[0].v
 // missing legacy button, rather than only checking source selectors.
 let active='';const counter={textContent:''},bar={isConnected:true,querySelector:()=>counter};
 const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-const row=id=>({dataset:{},querySelector:selector=>selector.includes('data-order-v27')?{dataset:{orderV27:id}}:null,classList:{toggle(name,value){this[name]=value;}}});
+const row=id=>({dataset:{},querySelector:selector=>selector.includes('data-order-v27')?{dataset:{orderV27:id}}:null,classList:{contains(name){return Boolean(this[name]);},toggle(name,value){this.writes=(this.writes||0)+1;this[name]=Boolean(value);},remove(name){this.toggle(name,false);}}});
 const rows=[row('today'),row('old')];
 const page={querySelector:()=>bar,querySelectorAll:selector=>selector==='tbody tr'?rows:[]};
 const doc={getElementById:id=>id==='root'?page:{},querySelector:()=>({dataset:{view:active}}),head:{appendChild(){}},body:{},documentElement:{dataset:{}},addEventListener(){}};
@@ -49,7 +49,8 @@ const win={fetch:async()=>json({orders:[{id:'today',date:today},{id:'old',date:'
 const context={window:win,fetch:win.fetch,document:doc,localStorage:{getItem:()=>null},MutationObserver:class{observe(){}},Request,Response,URL,Intl,Date,Map,Set,Promise,console,setTimeout:()=>0,clearTimeout(){},location:{href:'https://test/'}};
 vm.runInNewContext(await readFile(new URL('../public/v2/modules-v109-operational-date-contact.js',import.meta.url),'utf8'),context);
 active='orders';await win.KunOperationalDateContactV109.apply('orders');
-assert.equal(rows[0].classList['kun-op-date-hidden'],false);assert.equal(rows[1].classList['kun-op-date-hidden'],true);assert.match(counter.textContent,/^1 أوردر/);
+assert.equal(rows[0].classList.contains('kun-op-date-hidden'),false);assert.equal(rows[1].classList.contains('kun-op-date-hidden'),true);assert.match(counter.textContent,/^1 أوردر/);
+const writes=rows.map(row=>row.classList.writes||0);await win.KunOperationalDateContactV109.apply('orders');assert.deepEqual(rows.map(row=>row.classList.writes||0),writes,'Repeated date filter must not rewrite unchanged DOM classes');
 const appSource=await readFile(new URL('../public/v2/app-v3.js',import.meta.url),'utf8');
 const appContext=vm.createContext({window:{},document:{getElementById:()=>({value:''})},Intl,console});
 vm.runInContext(appSource.slice(0,appSource.lastIndexOf('\ndocument.querySelectorAll')),appContext);
