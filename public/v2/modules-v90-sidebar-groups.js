@@ -52,7 +52,7 @@
   function decorateRoute(button,meta){
     if(!button)return;
     const view=button.dataset.view||'',info=meta||ROUTE_META.get(view)||{label:button.textContent.trim()||view,icon:'grid'};
-    if(button.dataset.navDecorated==='v99'&&button.querySelector('.nav-item-icon')&&button.querySelector('.nav-item-label'))return;
+    if(button.dataset.navDecorated==='v99')return;
     button.innerHTML=routeMarkup(info.label,info.icon);button.dataset.navDecorated='v99';if(info.accent)button.style.setProperty('--nav-accent',info.accent);
   }
 
@@ -70,17 +70,17 @@
   function setOpen(group,open,exclusive){
     const nav=group?.closest('.nav');if(!group||!nav)return;
     if(open&&exclusive){nav.querySelectorAll('.nav-group.is-open').forEach(other=>{if(other!==group){other.classList.remove('is-open');other.querySelector(':scope > .nav-group-toggle')?.setAttribute('aria-expanded','false');}});}
-    group.classList.toggle('is-open',Boolean(open));group.querySelector(':scope > .nav-group-toggle')?.setAttribute('aria-expanded',open?'true':'false');
+    const wantOpen=Boolean(open);if(group.classList.contains('is-open')!==wantOpen)group.classList.toggle('is-open',wantOpen);const toggleEl=group.querySelector(':scope > .nav-group-toggle');if(toggleEl&&toggleEl.getAttribute('aria-expanded')!==(wantOpen?'true':'false'))toggleEl.setAttribute('aria-expanded',wantOpen?'true':'false');
     try{if(open)localStorage.setItem(STORAGE_KEY,group.dataset.navGroup||'');else if(localStorage.getItem(STORAGE_KEY)===group.dataset.navGroup)localStorage.removeItem(STORAGE_KEY);}catch(_){ }
   }
 
   function adoptLateRoutes(nav){
-    nav.querySelectorAll('button[data-view]').forEach(button=>{const view=button.dataset.view||'',meta=ROUTE_META.get(view);decorateRoute(button,meta);if(!meta||button.closest('.nav-group'))return;const target=nav.querySelector(`.nav-group[data-nav-group="${CSS.escape(meta.group)}"] .nav-group-items`);if(target){button.classList.add('nav-subitem');button.dataset.navParent=meta.group;target.appendChild(button);}});
+    nav.querySelectorAll('button[data-view]').forEach(button=>{const view=button.dataset.view||'',meta=ROUTE_META.get(view);decorateRoute(button,meta);if(!meta||button.closest('.nav-group'))return;const target=nav.querySelector(`.nav-group[data-nav-group="${CSS.escape(meta.group)}"] .nav-group-items`);if(target){if(!button.classList.contains('nav-subitem'))button.classList.add('nav-subitem');button.dataset.navParent=meta.group;target.appendChild(button);}});
     const shortcuts=nav.querySelector('[data-kun-shortcuts-nav]');
-    if(shortcuts){if(!shortcuts.querySelector('.nav-item-icon'))shortcuts.innerHTML=routeMarkup('لوحة الاختصارات','grid');shortcuts.dataset.navDecorated='v99';shortcuts.style.setProperty('--nav-accent','#f6c453');shortcuts.classList.add('nav-special-shortcut');}
+    if(shortcuts){if(!shortcuts.querySelector('.nav-item-icon'))shortcuts.innerHTML=routeMarkup('لوحة الاختصارات','grid');shortcuts.dataset.navDecorated='v99';shortcuts.style.setProperty('--nav-accent','#f6c453');if(!shortcuts.classList.contains('nav-special-shortcut'))shortcuts.classList.add('nav-special-shortcut');}
   }
 
-  function syncVisibility(){const nav=document.querySelector('.nav.kun-nav-grouped');if(!nav)return;adoptLateRoutes(nav);nav.querySelectorAll('.nav-group').forEach(group=>{const routes=[...group.querySelectorAll('.nav-group-items>button[data-view]')],hasVisible=routes.some(isRouteVisible);group.hidden=!hasVisible;if(!hasVisible)setOpen(group,false,false);});}
+  function syncVisibility(){const nav=document.querySelector('.nav.kun-nav-grouped');if(!nav)return;adoptLateRoutes(nav);nav.querySelectorAll('.nav-group').forEach(group=>{const routes=[...group.querySelectorAll('.nav-group-items>button[data-view]')],hasVisible=routes.some(isRouteVisible);if(group.hidden===hasVisible)group.hidden=!hasVisible;if(!hasVisible&&group.classList.contains('is-open'))setOpen(group,false,false);});}
   // Only auto-expand when the active route changes. The old implementation reopened
   // the active route's group on every class/visibility mutation, immediately closing
   // any *other* group a user tried to expand. Dashboard appeared to "fix" navigation
@@ -92,10 +92,10 @@
     const current=active?.dataset.view||'';
     const changed=lastActiveRoute!==current;
     lastActiveRoute=current;
-    nav.querySelectorAll('.nav-group').forEach(group=>group.classList.remove('has-active'));
+    nav.querySelectorAll('.nav-group.has-active').forEach(group=>group.classList.remove('has-active'));
     const group=active?.closest('.nav-group');
     if(group){
-      group.classList.add('has-active');
+      if(!group.classList.contains('has-active'))group.classList.add('has-active');
       if(changed)setOpen(group,true,true);
     }
   }
