@@ -69,7 +69,7 @@
         button.style?.setProperty?.('color',on?'#fff':'','important');
       }
     }
-    const custom=bar.querySelector?.('.kun-op-custom');if(custom&&custom.hidden!==(selected.period==='custom'))custom.hidden=selected.period==='custom';
+    const custom=bar.querySelector?.('.kun-op-custom'),wantCustomHidden=selected.period!=='custom';if(custom&&custom.hidden!==wantCustomHidden)custom.hidden=wantCustomHidden;
   }
   function toolbar(view,page){
     let bar=page.querySelector(':scope > .kun-op-date-filter');if(bar){syncToolbar(bar,view);return bar;}const state=stateFor(view);bar=document.createElement('div');bar.className='kun-op-date-filter';bar.dataset.kunOperationalPeriod=view;
