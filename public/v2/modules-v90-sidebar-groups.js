@@ -92,8 +92,8 @@
     const current=active?.dataset.view||'';
     const changed=lastActiveRoute!==current;
     lastActiveRoute=current;
-    nav.querySelectorAll('.nav-group.has-active').forEach(group=>group.classList.remove('has-active'));
     const group=active?.closest('.nav-group');
+    nav.querySelectorAll('.nav-group.has-active').forEach(other=>{if(other!==group)other.classList.remove('has-active');});
     if(group){
       if(!group.classList.contains('has-active'))group.classList.add('has-active');
       if(changed)setOpen(group,true,true);
