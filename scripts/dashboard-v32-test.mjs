@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import vm from 'node:vm';
 import {computeDashboardSnapshot} from '../src/dashboard-intelligence.js';
 
 const day='2026-08-29';
@@ -66,6 +67,39 @@ for(const marker of ['/api/dashboard','آخر 7 أيام','آخر 30 يوم','خ
 for(const marker of ['/api/ai/business-brief','تحليل الإعلانات بالـAI','Breakdown كامل للحملات','CPP فعلي','CPP مؤكد','CPP مسلم','Real ROAS','selectedRange','KunDashboardAI34'])assert.ok(aiJs.includes(marker),`period AI UI missing ${marker}`);
 assert.doesNotThrow(()=>new Function(js),'dashboard v33 browser module must parse');
 assert.doesNotThrow(()=>new Function(aiJs),'dashboard v34 AI browser module must parse');
+
+// Use the real dashboard controller with delayed synthetic responses, including a
+// transport that deliberately returns after abort, to exercise request ordering.
+const loadingAttrs=new Map(),requests=[];
+const root={innerHTML:'<div class="v33-dashboard">prior dashboard</div>',
+  querySelector(selector){return selector==='.v33-dashboard'&&this.innerHTML.includes('v33-dashboard')?{}:null;},
+  querySelectorAll(){return [];},
+  setAttribute(key,value){loadingAttrs.set(key,value);},
+  removeAttribute(key){loadingAttrs.delete(key);}
+};
+const win={kunClientId:async()=>'synthetic-client',kunStoreId:async()=>'synthetic-store'};
+const sandbox={window:win,document:{readyState:'loading',addEventListener(){},getElementById(id){return id==='root'?root:null;},querySelector(){return {dataset:{view:'dashboard'}};},createElement(){return {};},head:{appendChild(){}}},location:{origin:'https://fixture.invalid'},URL,AbortController,Intl,Date,Set,Map,console,fetch:(url,options)=>new Promise(resolve=>requests.push({url,signal:options.signal,resolve}))};
+vm.runInNewContext(js.replace(/\}\)\(\);\s*$/,'window.__dashboardFixture={state,loadDashboard};})();'),sandbox);
+const dashboardFixture=win.__dashboardFixture;
+const waitRequests=async n=>{for(let i=0;i<30&&requests.length<n;i++)await Promise.resolve();assert.equal(requests.length,n);};
+const response=data=>({ok:true,json:async()=>data});
+const originalMarkup=root.innerHTML;
+const oldLoad=dashboardFixture.loadDashboard({force:true});await waitRequests(1);
+assert.equal(root.innerHTML,originalMarkup,'silent refresh must keep the mounted dashboard');
+assert.equal(loadingAttrs.has('aria-busy'),false);
+dashboardFixture.state.preset='7';
+const newLoad=dashboardFixture.loadDashboard({force:true,filter:true});await waitRequests(2);
+assert.equal(requests[0].signal.aborted,true,'explicit filters must abort superseded dashboard requests');
+assert.equal(loadingAttrs.get('aria-busy'),'true','explicit filter must mark the existing cards busy');
+assert.equal(root.innerHTML,originalMarkup,'filter loading must not replace mounted dashboard with skeleton');
+requests[1].resolve(response({...result,from:'2026-08-23',to:'2026-08-29'}));await newLoad;
+assert.equal(dashboardFixture.state.data.from,'2026-08-23');
+assert.equal(loadingAttrs.has('aria-busy'),false,'loading must clear after current data');
+const latestMarkup=root.innerHTML;
+requests[0].resolve(response({...result,from:'2026-08-01',to:'2026-08-01'}));await oldLoad;
+assert.equal(dashboardFixture.state.data.from,'2026-08-23','late response must not replace the current filter');
+assert.equal(root.innerHTML,latestMarkup,'late response must not rewrite current DOM');
+
 for(const marker of ['.dash-kpis','.dash-drilldown','.dash-ad-grid','.dash-ai-grid','.dash-bars','@media(max-width:820px)','@media(max-width:390px)','body[data-theme="dark"]'])assert.ok(baseCss.includes(marker),`dashboard base CSS missing ${marker}`);
 for(const marker of ['.dash-updated','.dash-trend-tabs','.dash-province-list','.dash-refreshing','prefers-reduced-motion'])assert.ok(polishCss.includes(marker),`dashboard polish CSS missing ${marker}`);
 for(const marker of ['#0D47A1','#26B34A','#F5F7FA','#64748B','#0F172A','.dash-ai-analysis','.dash-ai-ad-kpis','.dash-ai-ad-table','font-family:Cairo'])assert.ok(referenceCss.includes(marker),`reference design CSS missing ${marker}`);
