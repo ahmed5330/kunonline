@@ -52,7 +52,7 @@
   function decorateRoute(button,meta){
     if(!button)return;
     const view=button.dataset.view||'',info=meta||ROUTE_META.get(view)||{label:button.textContent.trim()||view,icon:'grid'};
-    if(button.dataset.navDecorated==='v99')return;
+    if(button.dataset.navDecorated==='v99'&&button.querySelector('.nav-item-icon')&&button.querySelector('.nav-item-label'))return;
     button.innerHTML=routeMarkup(info.label,info.icon);button.dataset.navDecorated='v99';if(info.accent)button.style.setProperty('--nav-accent',info.accent);
   }
 
