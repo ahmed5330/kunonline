@@ -103,3 +103,25 @@ body[data-theme="dark"] #root .row-check{accent-color:#4C8DD6}
   #root .orders-table tr.order-row>td.order-check::before{display:none}
   #root .row-check{width:20px;height:20px}
 }
+
+/* ===== v162 الجولة الرابعة: تحميل تدريجي (pagination) وقص اسم المنتج لسطرين ===== */
+#root .orders-table td.order-product{max-width:260px}
+#root .orders-table td.order-product .prod-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;word-break:break-word;line-height:1.55}
+#root .pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between;margin:12px 0 0;padding:10px 14px;border:1px solid #DCE6F1;border-radius:12px;background:#F7FAFD}
+#root .pager .pager-info{font-size:13px;font-weight:700;color:#2B3F55}
+#root .pager .pager-size{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#2B3F55}
+#root .pager .pager-size .select{max-width:90px}
+#root .pager .pager-nav{display:inline-flex;align-items:center;gap:8px}
+#root .pager .pager-pos{font-size:13px;font-weight:800;color:#12395F;white-space:nowrap}
+#root .pager .btn[disabled]{opacity:.45;cursor:not-allowed}
+body[data-theme="dark"] #root .pager{background:#16273C;border-color:#2A3E55}
+body[data-theme="dark"] #root .pager .pager-info,
+body[data-theme="dark"] #root .pager .pager-size,
+body[data-theme="dark"] #root .pager .pager-pos{color:#CFE0F2}
+
+@media (max-width:760px){
+  #root .pager{gap:8px;padding:10px 12px}
+  #root .pager .pager-info{flex:1 1 100%}
+  #root .pager .pager-nav{flex:1 1 100%;justify-content:space-between}
+  #root .pager .pager-size{flex:1 1 100%}
+}
