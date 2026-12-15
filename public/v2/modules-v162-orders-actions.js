@@ -2,7 +2,7 @@
    إجراء أساسي واحد فوق الجدول، والباقي جوّه قائمة «أدوات». تغييرات واجهة بس. */
 (function(){
   if(window.KunOrdersActionsV162)return;
-  const LABELS=['تحديث','مزامنة الطلبات','إصلاح مزامنة Easy Orders','بانتظار تأكيد رقم الطلب التالي','استيراد شيت'];
+  const LABELS=['مزامنة الطلبات','إصلاح مزامنة Easy Orders','بانتظار تأكيد رقم الطلب التالي','استيراد شيت'];
   const norm=t=>String(t||'').replace(/\s+/g,' ').trim();
   let queued=false;
   const root=()=>document.getElementById('root');
