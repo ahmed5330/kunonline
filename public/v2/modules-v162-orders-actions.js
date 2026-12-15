@@ -38,7 +38,7 @@
     for(const el of [...h.querySelectorAll('button,a,[role="button"]')]){
       if(el.closest('.orders-tools')||el.id==='newOrder')continue;
       const t=norm(el.textContent);
-      if(t&&HIDE_STRAY.test(t))el.classList.add('orders-tools-hidden');
+      if(t&&(HIDE_STRAY.test(t)||matches(t)))el.classList.add('orders-tools-hidden');
     }
     for(const el of candidates){
       const label=norm(el.textContent);
