@@ -1,0 +1,60 @@
+/* kun-online v162 — شاشة الطلبات، الجولة الأولى:
+   كارد لكل أوردر على الموبايل، رقم أوردر قصير، عمود وقت/عمر الأوردر، فرز، تبويب «محتاج تصرف».
+   تغييرات عرض بس — مفيش أي تغيير في البيانات. */
+
+.orders-wrap{padding:0}
+#root .orders-table{min-width:0}
+#root .orders-table th{padding:0;vertical-align:middle}
+#root .orders-table th .th-sort{display:inline-flex;align-items:center;gap:6px;width:100%;padding:13px 12px;border:0;background:transparent;font:inherit;font-weight:800;color:inherit;cursor:pointer;text-align:right;justify-content:flex-start}
+#root .orders-table th .th-sort:hover,
+#root .orders-table th .th-sort.active{color:var(--blue,#0E5095)}
+#root .orders-table th .th-arrow{font-size:10px;line-height:1;opacity:.45}
+#root .orders-table th .th-sort.active .th-arrow{opacity:1}
+#root .orders-table th .help{margin-inline-start:2px}
+.order-no{font-weight:800;font-size:14px;letter-spacing:.4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.order-time b{font-weight:800;white-space:nowrap}
+.order-product{max-width:260px}
+.order-actions{white-space:nowrap}
+
+.tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 6px;margin-inline-start:6px;border-radius:999px;background:#FDECEC;color:#A63C3C;font-size:11px;font-weight:800}
+.tab.active .tab-count{background:var(--blue,#0E5095);color:#fff}
+.orders-hint{margin:-2px 0 12px;font-size:12px;font-weight:700;line-height:1.75;color:#4A5A6B}
+
+@media (max-width:760px){
+  #root .orders-wrap{background:transparent;border:0;border-radius:0;overflow:visible}
+  #root .orders-table{display:block;width:100%;min-width:0;border-collapse:separate;border-spacing:0}
+  #root .orders-table thead{display:none}
+  #root .orders-table tbody{display:block}
+  #root .orders-table tr.order-row{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:6px 12px;margin:0 0 10px;padding:12px 14px;border:1px solid var(--line,#E6EAF0);border-radius:14px;background:var(--card,#fff)}
+  #root .orders-table tr.order-row:hover{background:var(--card,#fff)}
+  #root .orders-table tr.order-row>td{display:flex;flex-direction:column;gap:2px;min-width:0;padding:0;border:0;font-size:13px;text-align:right}
+  #root .orders-table tr.order-row>td::before{content:attr(data-label);font-size:10px;font-weight:800;letter-spacing:.2px;color:#5A6B7D}
+  #root .orders-table tr.order-row>td[data-label="الطلب"]{grid-column:1;grid-row:1}
+  #root .orders-table tr.order-row>td[data-label="الحالة"]{grid-column:2;grid-row:1;align-items:flex-start}
+  #root .orders-table tr.order-row>td[data-label="العميل"]{grid-column:1/-1;grid-row:2;font-weight:700}
+  #root .orders-table tr.order-row>td[data-label="القيمة"]{grid-column:1;grid-row:3;font-size:15px;font-weight:800}
+  #root .orders-table tr.order-row>td[data-label="الوقت"]{grid-column:2;grid-row:3;align-items:flex-start}
+  #root .orders-table tr.order-row>td[data-label="المنتج"]{grid-column:1/-1;grid-row:4}
+  #root .orders-table tr.order-row>td[data-label="المحافظة"]{grid-column:1/-1;grid-row:5}
+  #root .orders-table tr.order-row>td[data-label="إجراء"]{grid-column:1/-1;grid-row:6;flex-direction:row;gap:8px;margin-top:6px}
+  #root .orders-table tr.order-row>td[data-label="إجراء"] .btn{flex:1}
+  #root .orders-table tr.order-row>td[data-label="الطلب"]::before,
+  #root .orders-table tr.order-row>td[data-label="الحالة"]::before,
+  #root .orders-table tr.order-row>td[data-label="إجراء"]::before{display:none}
+  #root .orders-table tr:not(.order-row)>td{padding:12px}
+}
+
+body[data-theme="dark"] .orders-hint{color:#B9C6D6}
+body[data-theme="dark"] #root .orders-table tr.order-row>td::before{color:#A9B8CA}
+body[data-theme="dark"] .tab-count{background:#3A2226;color:#F2B8B5}
+body[data-theme="dark"] .tab.active .tab-count{background:#0E5095;color:#fff}
+#root .orders-table th{white-space:nowrap}
+#root .orders-table th .th-sort{width:auto;white-space:nowrap}
+#root .orders-table td.order-time{white-space:nowrap}
+#root .orders-table td.order-time .meta{white-space:nowrap}
+.badge.b-no_answer{background:#FFF1F0;color:#A63C3C}
+body[data-theme="dark"] .badge.b-no_answer{background:#3A2226;color:#F2B8B5}
+#root .orders-table td.order-time .meta{display:none}
+@media (max-width:760px){#root .orders-table td.order-time .meta{display:block}}
+#root .orders-table td.order-time{min-width:104px}
+  #root .orders-table tr.order-row>td[data-label="إجراء"] .btn[data-order]{flex:2}
