@@ -125,3 +125,17 @@ body[data-theme="dark"] #root .pager .pager-pos{color:#CFE0F2}
   #root .pager .pager-nav{flex:1 1 100%;justify-content:space-between}
   #root .pager .pager-size{flex:1 1 100%}
 }
+
+/* ===== v162 الجولة الخامسة: تشطيب الموبايل (مسافات الكارد + مساحة أمان للفوتر) ===== */
+@media (max-width:760px){
+  #root .orders-table tr.order-row{gap:12px 14px;margin:0 0 12px;padding:14px}
+  #root .orders-table tr.order-row>td{gap:4px}
+  #root .orders-table tr.order-row>td::before{font-size:10.5px;font-weight:800;letter-spacing:.2px;color:#5A6B7D}
+  #root .orders-table tr.order-row>td.order-product{max-width:none}
+  #root .orders-table tr.order-row>td[data-label="القيمة"]{font-size:16px}
+  #root .orders-table tr.order-row>td[data-label="الوقت"]{align-items:flex-end}
+  #root .orders-table tr.order-row>td[data-label="إجراء"]{margin-top:2px;padding-top:12px;border-top:1px solid var(--line,#E6EAF0)}
+  #root .orders-table tr.order-row>td.order-check{top:16px;inset-inline-start:14px}
+  #root .pager{margin:0 0 calc(88px + env(safe-area-inset-bottom,0px));padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px))}
+}
+body[data-theme="dark"] #root .orders-table tr.order-row>td[data-label="إجراء"]{border-top-color:#2A3E55}
