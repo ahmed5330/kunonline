@@ -2,7 +2,14 @@
    إجراء أساسي واحد فوق الجدول، والباقي جوّه قائمة «أدوات». تغييرات واجهة بس. */
 (function(){
   if(window.KunOrdersActionsV162)return;
-  const LABELS=['مزامنة الطلبات','إصلاح مزامنة Easy Orders','بانتظار تأكيد رقم الطلب التالي','استيراد شيت'];
+  const KEEP_VISIBLE=/تحديث/;
+  const isKept=el=>{
+    if(el.closest('.orders-tools'))return true;
+    if(el.id==='newOrder'||el.classList.contains('orders-primary'))return true;
+    if(el.classList.contains('help')||norm(el.textContent)==='?')return true;
+    if(KEEP_VISIBLE.test(norm(el.textContent)))return true;
+    return false;
+  };
   const norm=t=>String(t||'').replace(/\s+/g,' ').trim();
   let queued=false;
   const root=()=>document.getElementById('root');
@@ -30,8 +37,7 @@
     ensureStyle();
     const primary=h.querySelector('#newOrder');if(primary)primary.classList.add('orders-primary');
     const menu=ensureMenu(h),box=menu.querySelector('.orders-tools-menu');
-    const matches=label=>LABELS.some(l=>label.includes(l));
-    const candidates=[...h.querySelectorAll('button,a,[role="button"],.chip,span')].filter(el=>!el.closest('.orders-tools')&&el.id!=='newOrder'&&el.children.length<=2&&matches(norm(el.textContent)));
+    const candidates=[...h.querySelectorAll('button,a,[role="button"]')].filter(el=>!isKept(el)&&el.children.length<=2&&norm(el.textContent)!=='');
     for(const el of candidates){
       const label=norm(el.textContent);
       if([...box.children].some(x=>norm(x.textContent)===label)){el.remove();continue}
