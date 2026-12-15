@@ -128,7 +128,7 @@ body[data-theme="dark"] #root .pager .pager-pos{color:#CFE0F2}
 
 /* ===== v162 الجولة الخامسة: تشطيب الموبايل (مسافات الكارد + مساحة أمان للفوتر) ===== */
 @media (max-width:760px){
-  #root .orders-table tr.order-row{gap:12px 14px;margin:0 0 12px;padding:14px}
+  #root .orders-table tr.order-row{gap:12px 14px;margin:0 0 12px;padding:14px;padding-inline-start:44px}
   #root .orders-table tr.order-row>td{gap:4px}
   #root .orders-table tr.order-row>td::before{font-size:10.5px;font-weight:800;letter-spacing:.2px;color:#5A6B7D}
   #root .orders-table tr.order-row>td.order-product{max-width:none}
