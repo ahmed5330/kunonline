@@ -139,3 +139,5 @@ body[data-theme="dark"] #root .pager .pager-pos{color:#CFE0F2}
   #root .pager{margin:0 0 calc(88px + env(safe-area-inset-bottom,0px));padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px))}
 }
 body[data-theme="dark"] #root .orders-table tr.order-row>td[data-label="إجراء"]{border-top-color:#2A3E55}
+#root .pager .btn.is-off{opacity:.45;cursor:not-allowed}
+body[data-theme="dark"] #root .pager .btn.is-off{opacity:.5}
