@@ -141,3 +141,11 @@ body[data-theme="dark"] #root .pager .pager-pos{color:#CFE0F2}
 body[data-theme="dark"] #root .orders-table tr.order-row>td[data-label="إجراء"]{border-top-color:#2A3E55}
 #root .pager .btn.is-off{opacity:.45;cursor:not-allowed}
 body[data-theme="dark"] #root .pager .btn.is-off{opacity:.5}
+
+/* ===== v162 الجولة الخامسة: تسريب ألوان الفاتح في الوضع الداكن ===== */
+body[data-theme="dark"] #root .tabs .tab.active{background:#17324B;color:#DCEBFA;border-color:#2A4B6E}
+body[data-theme="dark"] #root .tabs .tab.active .tab-count{background:#0E5095;color:#fff}
+body[data-theme="dark"] #root .page-head .btn.soft,
+body[data-theme="dark"] #root .bulk-bar .btn.soft{background:#22334A;color:#CFE0F2;border-color:#314256}
+body[data-theme="dark"] #root .page-head .btn.soft:hover,
+body[data-theme="dark"] #root .bulk-bar .btn.soft:hover{background:#2A3E57}
