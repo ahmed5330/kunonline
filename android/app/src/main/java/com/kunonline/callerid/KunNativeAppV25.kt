@@ -457,6 +457,9 @@ fun KunNativeAppV25(
                                     refreshing = refreshing,
                                     lastSyncAt = lastSyncAt,
                                     summary = summary,
+                                    notificationsAllowed = android.os.Build.VERSION.SDK_INT < 33 ||
+                                        OrderNotifications.permissionGranted(context),
+                                    onEnableNotifications = { activity.requestOrderNotifications() },
                                     onRefresh = { refresh(true) },
                                     newOrdersNotice = newOrdersNotice,
                                     storeOptions = storeOptions,
@@ -538,10 +541,14 @@ fun KunNativeAppV25(
                                     storeLabel = currentStore.storeId.ifBlank { "" }.let { id ->
                                         storeOptions.firstOrNull { it.storeId == id }?.storeName.orEmpty()
                                     },
+                                    activeStore = storeOptions.firstOrNull {
+                                        it.clientId == currentStore.clientId && it.storeId == currentStore.storeId
+                                    },
                                     onOpenSections = onOpenSystemSections,
                                     onRefresh = { refresh(true) },
                                     onLogout = {
                                         KunApi.logout(context)
+                                        OrderAlertService.stop(context)
                                         CallActivityStore.clear(context)
                                         SyncJobService.cancel(context)
                                         loggedIn = false
@@ -675,6 +682,8 @@ private fun V25Home(
     refreshing: Boolean,
     lastSyncAt: Long,
     summary: MobileSummary?,
+    notificationsAllowed: Boolean,
+    onEnableNotifications: () -> Unit,
     onRefresh: () -> Unit,
     newOrdersNotice: String,
     storeOptions: List<MobileStoreOption>,
@@ -771,6 +780,34 @@ private fun V25Home(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 KunGreetingHero(name = displayName, period = periodLabel)
+            }
+        }
+        if (!notificationsAllowed) {
+            item {
+                // A denied permission used to fail silently: the phone never rang again
+                // and nothing on screen said why.
+                Surface(color = KunColors.GoldSoft, shape = KunRadius, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.NotificationsOff, contentDescription = null,
+                            tint = KunColors.Gold, modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "الإشعارات مقفولة — مش هتسمع صوت الأوردر الجديد",
+                            color = KunColors.Ink, fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 2, modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onEnableNotifications,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) { Text("تفعيل", maxLines = 1) }
+                    }
+                }
             }
         }
         item {
@@ -1628,6 +1665,7 @@ private fun V25Settings(
     snapshot: CommerceSnapshot,
     lastSyncAt: Long,
     storeLabel: String,
+    activeStore: MobileStoreOption?,
     onOpenSections: () -> Unit,
     onRefresh: () -> Unit,
     onLogout: () -> Unit
@@ -1672,6 +1710,79 @@ private fun V25Settings(
                 if (notifications) "مسموح • يظهر أثناء فتح التطبيق" else "غير مسموح — اضغط للسماح",
                 status = notifications,
                 onClick = if (notifications) null else ({ activity.maybeRequestOrderNotifications() })
+            )
+        }
+        V25SettingSection("تنبيه صوتي للأوردر الجديد") {
+            val notificationsAllowed = if (android.os.Build.VERSION.SDK_INT < 33) true
+                else OrderNotifications.permissionGranted(context)
+            val monitoring = OrderAlerts.isEnabled(context)
+            val (lastAlertAt, lastAlertOk) = OrderAlerts.lastPoll(context)
+            V25SettingRow(
+                Icons.Outlined.NotificationsActive, "إذن الإشعارات",
+                if (notificationsAllowed) "مسموح — صوت الأوردر الجديد هيشتغل"
+                else "غير مسموح — من غير الإذن مفيش صوت خالص",
+                status = notificationsAllowed,
+                onClick = if (notificationsAllowed) null else ({ activity.requestOrderNotifications() })
+            )
+            V25SettingDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                Box(
+                    Modifier.size(38.dp).background(KunColors.ChromeSoft, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Outlined.Bolt, contentDescription = null, tint = KunColors.Chrome, modifier = Modifier.size(20.dp)) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("مراقبة دائمة في الخلفية", color = KunColors.Ink, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (monitoring) "شغالة — الطلبات بتوصل بالصوت حتى لو التطبيق مقفول"
+                        else "مقفولة — التنبيه ممكن يتأخر لحد ١٥ دقيقة",
+                        color = KunColors.Ink2, style = MaterialTheme.typography.labelSmall, maxLines = 2
+                    )
+                }
+                Switch(
+                    checked = monitoring,
+                    onCheckedChange = { on ->
+                        if (on) {
+                            activity.requestOrderNotifications()
+                            OrderAlerts.enable(context)
+                        } else OrderAlerts.disable(context)
+                    }
+                )
+            }
+            V25SettingDivider()
+            V25SettingRow(
+                Icons.Outlined.VolumeUp, "تجربة الصوت",
+                if (activeStore == null) "اختر متجر أولًا من الرئيسية"
+                else "إشعار تجريبي بصوت متجر ${activeStore.storeName}",
+                onClick = if (activeStore == null) null else ({ OrderNotifications.sendTest(context, activeStore) })
+            )
+            V25SettingDivider()
+            V25SettingRow(
+                Icons.Outlined.Tune, "صوت كل متجر",
+                "غيّر الصوت أو الاهتزاز من إعدادات Android",
+                onClick = {
+                    if (activeStore != null) OrderNotifications.openStoreSoundSettings(context, activeStore)
+                    else OrderNotifications.openPermissionSettings(context)
+                }
+            )
+            V25SettingDivider()
+            V25SettingRow(
+                Icons.Outlined.BatterySaver, "إيقاف تحسين البطارية",
+                "يمنع Android من تأخير تنبيهات الطلبات",
+                onClick = { activity.requestIgnoreBatteryOptimizations() }
+            )
+            V25SettingDivider()
+            V25SettingRow(
+                Icons.Outlined.History, "آخر فحص في الخلفية",
+                when {
+                    lastAlertAt <= 0L -> "لسه محصلش — شغّل المراقبة"
+                    lastAlertOk -> "نجح ${v25RelativeSync(lastAlertAt)}"
+                    else -> "فشل ${v25RelativeSync(lastAlertAt)} — هيعيد المحاولة"
+                }
             )
         }
         V25SettingSection("Caller ID") {

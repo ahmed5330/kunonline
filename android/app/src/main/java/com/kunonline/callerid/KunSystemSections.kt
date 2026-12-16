@@ -1838,7 +1838,7 @@ private fun NativeSettingsScreen(onBack: () -> Unit, onClose: () -> Unit) {
                 KunSectionCard {
                     Text("إشعارات الأوردرات الجديدة", fontWeight = FontWeight.Bold)
                     Text(
-                        "لكل متجر صوت إشعار مستقل. اختر المتجر ثم غيّر «الصوت» من إعدادات إشعارات Android. تحديث الطلبات كل 30 ثانية أثناء فتح التطبيق، وفي الخلفية حسب جدول Android.",
+                        "لكل متجر صوت إشعار مستقل. اختر المتجر ثم غيّر «الصوت» من إعدادات إشعارات Android. شغّل «المراقبة الدائمة في الخلفية» من إعدادات التطبيق عشان الصوت يوصل فورًا حتى لو التطبيق مقفول — من غيرها Android بيأخر التنبيه لحد ١٥ دقيقة.",
                         color = KunColors.Ink2,
                         style = MaterialTheme.typography.bodySmall
                     )

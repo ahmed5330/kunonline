@@ -31,6 +31,8 @@ class MainActivity : ComponentActivity() {
         notificationOrderTarget = OrderNotifications.notificationTarget(intent)
         if (KunApi.hasSession(this)) {
             SyncJobService.schedule(this)
+            // Resume the instant alert monitor only when the user turned it on.
+            OrderAlerts.resumeIfEnabled(this)
         }
         setContent {
             KunNativeAppV26(this)
@@ -50,7 +52,30 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("kun_notification_permission", MODE_PRIVATE)
         if (prefs.getBoolean("asked_once", false)) return
         prefs.edit().putBoolean("asked_once", true).apply()
-        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_ORDER_NOTIFICATIONS)
+        requestOrderNotifications()
+    }
+
+    /** Explicit request from a visible "turn on the sound" button: never throttled. */
+    fun requestOrderNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && !OrderNotifications.permissionGranted(this)) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_ORDER_NOTIFICATIONS)
+        }
+    }
+
+    /** Opens the system page that stops Android from deferring our background alert checks. */
+    fun requestIgnoreBatteryOptimizations() {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        if (Build.VERSION.SDK_INT >= 23 && power?.isIgnoringBatteryOptimizations(packageName) == true) {
+            android.widget.Toast.makeText(this, "تحسين البطارية متوقف بالفعل لهذا التطبيق", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
     }
 
     fun requestCallerRole() {

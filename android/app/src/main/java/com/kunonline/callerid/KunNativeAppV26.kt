@@ -51,7 +51,11 @@ fun KunNativeAppV26(activity: MainActivity) {
     }
 
     LaunchedEffect(hasSession) {
-        if (hasSession) activity.maybeRequestOrderNotifications()
+        if (hasSession) {
+            activity.maybeRequestOrderNotifications()
+            // Login or restore: resume the background alert monitor if the user enabled it.
+            OrderAlerts.resumeIfEnabled(context)
+        }
     }
 
     ForegroundPolling(key = "new-order-alerts", enabled = hasSession, intervalMillis = 30_000L) {
