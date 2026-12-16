@@ -59,6 +59,7 @@ private const val V25_FOREGROUND_SYNC_MS = 60_000L
 private const val V25_OPERATIONAL_SYNC_MS = 15_000L
 private const val V25_CONTACT_REFRESH_MS = 15_000L
 private const val V25_CONTACT_WINDOW_MS = 5L * 60L * 1000L
+private const val V25_ORDERS_CALLER_SYNC_MS = 30_000L
 
 private enum class MobileV25Tab(val label: String) {
     HOME("الرئيسية"),
@@ -249,8 +250,13 @@ fun KunNativeAppV25(
         }
     }
     // Keep the caller-ID cache current while customer service is visible too.
-    val operationalSyncMs = if (selected == MobileV25Tab.ORDERS || selected == MobileV25Tab.CUSTOMER_SERVICE)
-        V25_OPERATIONAL_SYNC_MS else V25_FOREGROUND_SYNC_MS
+    // The orders tab now streams its own 40-order page every 10s, so the heavy
+    // full-state download there drops to a caller-cache cadence of 30s.
+    val operationalSyncMs = when (selected) {
+        MobileV25Tab.CUSTOMER_SERVICE -> V25_OPERATIONAL_SYNC_MS
+        MobileV25Tab.ORDERS -> V25_ORDERS_CALLER_SYNC_MS
+        else -> V25_FOREGROUND_SYNC_MS
+    }
     ForegroundPolling(loggedIn to selected, enabled = loggedIn && selected != MobileV25Tab.SETTINGS, intervalMillis = operationalSyncMs) {
         performRefresh(false, silent = true, minIntervalMs = operationalSyncMs)
     }
@@ -868,15 +874,81 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    var appliedQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(V25OrderFilter.ALL) }
-    val orders = remember(snapshot.orders, query, filter) {
-        snapshot.orders.filter { order ->
-            val stateOk = filter == V25OrderFilter.ALL || order.state in filter.states
-            val q = query.trim().lowercase()
-            val queryOk = q.isBlank() || listOf(order.ref, order.name, order.phone, order.gov, order.product, order.awb)
-                .any { it.lowercase().contains(q) }
-            stateOk && queryOk
+    var rows by remember { mutableStateOf<List<OrderUi>>(emptyList()) }
+    var total by remember { mutableIntStateOf(0) }
+    var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var busy by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var loadedOnce by remember { mutableStateOf(false) }
+    var pageError by remember { mutableStateOf("") }
+    var unsupported by remember { mutableStateOf(false) }
+    val dateRevision = MobileDateFilterState.revision
+
+    // One server request per typing pause instead of one per keystroke.
+    LaunchedEffect(query) {
+        val next = query.trim()
+        if (next == appliedQuery) return@LaunchedEffect
+        delay(350)
+        appliedQuery = next
+    }
+
+    suspend fun loadPage(offset: Int) {
+        if (offset == 0) {
+            if (busy) return
+            busy = true
+        } else {
+            if (loadingMore || busy) return
+            loadingMore = true
         }
+        val range = MobileDateFilterState.bounds()
+        val (from, to) = ordersPageRange(range.start, range.end)
+        val result = withContext(Dispatchers.IO) {
+            KunOrdersPageApi.fetch(
+                context, offset = offset, limit = KunOrdersPageApi.PAGE_SIZE,
+                query = appliedQuery, from = from, to = to
+            )
+        }
+        busy = false
+        loadingMore = false
+        loadedOnce = true
+        if (result.unsupported) {
+            // Older server: keep the previous full-snapshot behaviour instead of an empty screen.
+            unsupported = true
+            return
+        }
+        if (!result.ok) {
+            pageError = result.message
+            return
+        }
+        unsupported = false
+        pageError = ""
+        counts = result.counts
+        total = result.total
+        val fresh = result.orders
+        if (offset == 0) {
+            // Keep loaded pages and scroll position when the head did not change.
+            val headUnchanged = rows.size >= fresh.size && rows.subList(0, fresh.size) == fresh
+            if (!headUnchanged) rows = if (rows.size <= fresh.size) fresh else fresh + rows.drop(fresh.size)
+        } else if (fresh.isNotEmpty()) {
+            rows = rows + fresh
+        }
+    }
+
+    LaunchedEffect(appliedQuery, dateRevision) { loadPage(0) }
+
+    // Light sync: a 40-order page every 10s instead of the whole state download.
+    ForegroundPolling(appliedQuery to dateRevision, intervalMillis = 10_000L) { loadPage(0) }
+
+    val visible = remember(rows, filter, unsupported, snapshot.orders) {
+        val source = if (unsupported) snapshot.orders else rows
+        if (filter == V25OrderFilter.ALL) source else source.filter { it.state in filter.states }
+    }
+    val chipTotal = when {
+        unsupported -> visible.size
+        filter == V25OrderFilter.ALL -> total
+        else -> ordersPageTabCounts(counts, filter.states)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -904,17 +976,28 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
                     )
                 }
             }
-            Text("${orders.size} طلب • ${MobileDateFilterState.periodLabel}", color = KunColors.Ink2, style = MaterialTheme.typography.labelLarge)
+            Text(
+                if (unsupported) "${visible.size} طلب • ${MobileDateFilterState.periodLabel}"
+                else "$chipTotal طلب • معروض ${visible.size} • ${MobileDateFilterState.periodLabel}",
+                color = KunColors.Ink2, style = MaterialTheme.typography.labelLarge
+            )
+            if (pageError.isNotBlank()) {
+                Text(pageError, color = KunColors.Brick, style = MaterialTheme.typography.bodySmall)
+            }
         }
-        if (orders.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { V25Empty("لا توجد طلبات مطابقة") }
-        } else {
-            LazyColumn(
+        when {
+            visible.isEmpty() && !loadedOnce -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = KunColors.Chrome)
+            }
+            visible.isEmpty() -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                V25Empty(if (pageError.isNotBlank()) "تعذر تحميل الطلبات" else "لا توجد طلبات مطابقة")
+            }
+            else -> LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                items(orders, key = { it.id }) { order ->
+                items(visible, key = { it.id }) { order ->
                     V25OrderCard(
                         order = order,
                         onCall = {
@@ -928,6 +1011,15 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
                         onWhatsApp = { v25WhatsApp(context, order.phone) },
                         onEditShipping = { openCustomerServiceJntEditor(context, order.id, order.storeId) }
                     )
+                }
+                if (!unsupported && rows.size < total) {
+                    item {
+                        TextButton(
+                            onClick = { scope.launch { loadPage(rows.size) } },
+                            enabled = !loadingMore,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (loadingMore) "جاري التحميل…" else "تحميل المزيد (${rows.size} من $total)") }
+                    }
                 }
             }
         }

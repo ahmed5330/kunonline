@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -24,17 +25,22 @@ import java.time.ZoneId
 /** Real seven-day order activity from the authorised server payload, not sample metrics. */
 @Composable
 fun KunSevenDayOrdersTrend(root: JSONObject) {
-    val today = LocalDate.now(ZoneId.of("Africa/Cairo"))
-    val dates = (6 downTo 0).map { today.minusDays(it.toLong()) }
-    val input = root.optJSONArray("orders")
-    val counts = dates.map { day ->
-        var count = 0
+    // One pass over the orders instead of seven, and only when the payload changes.
+    // Parsing dates for every order on every redraw was a measurable main-thread stall.
+    val counts = remember(root) {
+        val today = LocalDate.now(ZoneId.of("Africa/Cairo"))
+        val dates = (6 downTo 0).map { today.minusDays(it.toLong()) }
+        val first = dates.first()
+        val last = dates.last()
+        val buckets = HashMap<LocalDate, Int>()
+        val input = root.optJSONArray("orders")
         if (input != null) for (index in 0 until input.length()) {
             val order = input.optJSONObject(index) ?: continue
-            val rawDate = CommerceParser.preferredOrderDate(order)
-            if (MobileDateFilterState.parseDate(rawDate) == day) count++
+            val day = MobileDateFilterState.parseDate(CommerceParser.preferredOrderDate(order)) ?: continue
+            if (day.isBefore(first) || day.isAfter(last)) continue
+            buckets[day] = (buckets[day] ?: 0) + 1
         }
-        count
+        dates.map { buckets[it] ?: 0 }
     }
 
     KunSectionCard {

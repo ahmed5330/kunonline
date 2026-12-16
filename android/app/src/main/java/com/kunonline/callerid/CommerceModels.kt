@@ -66,7 +66,7 @@ object CommerceParser {
     fun parse(root: JSONObject): CommerceSnapshot {
         // Keep the authoritative payload untouched in raw. Only the native UI list is
         // period-filtered; KunApi stores the full order array in CustomerCache first.
-        val allOrders = parseOrders(root.optJSONArray("orders") ?: JSONArray())
+        val allOrders = parseOrderRows(root.optJSONArray("orders") ?: JSONArray())
         val orders = MobileDateFilterState.filterOrders(allOrders)
         val products = parseProducts(root.optJSONArray("products") ?: JSONArray())
         val customersArray = root.optJSONArray("customers")
@@ -88,7 +88,7 @@ object CommerceParser {
             ?: values.firstOrNull().orEmpty()
     }
 
-    private fun parseOrders(array: JSONArray): List<OrderUi> = buildList {
+    internal fun parseOrderRows(array: JSONArray): List<OrderUi> = buildList {
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
             add(

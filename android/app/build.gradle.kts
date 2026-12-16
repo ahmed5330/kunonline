@@ -12,9 +12,10 @@ android {
         applicationId = "com.kunonline.callerid.stable"
         minSdk = 29
         targetSdk = 35
-        // v2.9.24: display server verified store-grant diagnostics and consistent client discovery.
-        versionCode = 156
-        versionName = "2.9.25"
+        // v2.9.26: server-paged orders screen (/api/orders/page), lighter 10s page sync,
+        // single-pass seven-day trend and no duplicate full-state downloads on the orders tab.
+        versionCode = 157
+        versionName = "2.9.26"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
