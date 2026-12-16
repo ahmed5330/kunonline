@@ -12,6 +12,8 @@ android {
         applicationId = "com.kunonline.callerid.stable"
         minSdk = 29
         targetSdk = 35
+        // v2.9.30: the alert monitor runs as a specialUse foreground service (no dataSync 6h cap)
+        // and stops cleanly in onTimeout, so Android 15 can never kill the app for it.
         // v2.9.29: instant new-order alerts (background monitor service), visible notification
         // permission state, and per-store alert settings.
         // v2.9.28: home reads /api/mobile/summary (6 metrics + recent orders), compact store
@@ -19,8 +21,8 @@ android {
         // v2.9.27: compact call card with price, order ref and previous-order count.
         // v2.9.26: server-paged orders screen (/api/orders/page), lighter 10s page sync,
         // single-pass seven-day trend and no duplicate full-state downloads on the orders tab.
-        versionCode = 160
-        versionName = "2.9.29"
+        versionCode = 161
+        versionName = "2.9.30"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
