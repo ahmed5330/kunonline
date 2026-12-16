@@ -20,7 +20,7 @@
     const fallbackFrom=`${String(y).padStart(4,'0')}-${String(m).padStart(2,'0')}-01`;return [customFrom||fallbackFrom,customTo||today];
   }
   function key(view){return `kun:operational-period:${view}`;}
-  const UNFILTERED_WORKFLOW_VIEWS=new Set(['customer-service','printing']);
+  const UNFILTERED_WORKFLOW_VIEWS=new Set(['customer-service','printing','orders']);
   function stateFor(view){
     const defaultPeriod=UNFILTERED_WORKFLOW_VIEWS.has(view)?'all':'today';
     try{

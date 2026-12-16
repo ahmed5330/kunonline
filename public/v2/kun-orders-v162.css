@@ -1,0 +1,151 @@
+/* kun-online v162 — شاشة الطلبات، الجولة الأولى:
+   كارد لكل أوردر على الموبايل، رقم أوردر قصير، عمود وقت/عمر الأوردر، فرز، تبويب «محتاج تصرف».
+   تغييرات عرض بس — مفيش أي تغيير في البيانات. */
+
+.orders-wrap{padding:0}
+#root .orders-table{min-width:0}
+#root .orders-table th{padding:0;vertical-align:middle}
+#root .orders-table th .th-sort{display:inline-flex;align-items:center;gap:6px;width:100%;padding:13px 12px;border:0;background:transparent;font:inherit;font-weight:800;color:inherit;cursor:pointer;text-align:right;justify-content:flex-start}
+#root .orders-table th .th-sort:hover,
+#root .orders-table th .th-sort.active{color:var(--blue,#0E5095)}
+#root .orders-table th .th-arrow{font-size:10px;line-height:1;opacity:.45}
+#root .orders-table th .th-sort.active .th-arrow{opacity:1}
+#root .orders-table th .help{margin-inline-start:2px}
+.order-no{font-weight:800;font-size:14px;letter-spacing:.4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.order-time b{font-weight:800;white-space:nowrap}
+.order-product{max-width:260px}
+.order-actions{white-space:nowrap}
+
+.tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 6px;margin-inline-start:6px;border-radius:999px;background:#FDECEC;color:#A63C3C;font-size:11px;font-weight:800}
+.tab.active .tab-count{background:var(--blue,#0E5095);color:#fff}
+.orders-hint{margin:-2px 0 12px;font-size:12px;font-weight:700;line-height:1.75;color:#4A5A6B}
+
+@media (max-width:760px){
+  #root .orders-wrap{background:transparent;border:0;border-radius:0;overflow:visible}
+  #root .orders-table{display:block;width:100%;min-width:0;border-collapse:separate;border-spacing:0}
+  #root .orders-table thead{display:none}
+  #root .orders-table tbody{display:block}
+  #root .orders-table tr.order-row{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:6px 12px;margin:0 0 10px;padding:12px 14px;border:1px solid var(--line,#E6EAF0);border-radius:14px;background:var(--card,#fff)}
+  #root .orders-table tr.order-row:hover{background:var(--card,#fff)}
+  #root .orders-table tr.order-row>td{display:flex;flex-direction:column;gap:2px;min-width:0;padding:0;border:0;font-size:13px;text-align:right}
+  #root .orders-table tr.order-row>td::before{content:attr(data-label);font-size:10px;font-weight:800;letter-spacing:.2px;color:#5A6B7D}
+  #root .orders-table tr.order-row>td[data-label="الطلب"]{grid-column:1;grid-row:1}
+  #root .orders-table tr.order-row>td[data-label="الحالة"]{grid-column:2;grid-row:1;align-items:flex-start}
+  #root .orders-table tr.order-row>td[data-label="العميل"]{grid-column:1/-1;grid-row:2;font-weight:700}
+  #root .orders-table tr.order-row>td[data-label="القيمة"]{grid-column:1;grid-row:3;font-size:15px;font-weight:800}
+  #root .orders-table tr.order-row>td[data-label="الوقت"]{grid-column:2;grid-row:3;align-items:flex-start}
+  #root .orders-table tr.order-row>td[data-label="المنتج"]{grid-column:1/-1;grid-row:4}
+  #root .orders-table tr.order-row>td[data-label="المحافظة"]{grid-column:1/-1;grid-row:5}
+  #root .orders-table tr.order-row>td[data-label="إجراء"]{grid-column:1/-1;grid-row:6;flex-direction:row;gap:8px;margin-top:6px}
+  #root .orders-table tr.order-row>td[data-label="إجراء"] .btn{flex:1}
+  #root .orders-table tr.order-row>td[data-label="الطلب"]::before,
+  #root .orders-table tr.order-row>td[data-label="الحالة"]::before,
+  #root .orders-table tr.order-row>td[data-label="إجراء"]::before{display:none}
+  #root .orders-table tr:not(.order-row)>td{padding:12px}
+}
+
+body[data-theme="dark"] .orders-hint{color:#B9C6D6}
+body[data-theme="dark"] #root .orders-table tr.order-row>td::before{color:#A9B8CA}
+body[data-theme="dark"] .tab-count{background:#3A2226;color:#F2B8B5}
+body[data-theme="dark"] .tab.active .tab-count{background:#0E5095;color:#fff}
+#root .orders-table th{white-space:nowrap}
+#root .orders-table th .th-sort{width:auto;white-space:nowrap}
+#root .orders-table td.order-time{white-space:nowrap}
+#root .orders-table td.order-time .meta{white-space:nowrap}
+.badge.b-no_answer{background:#FFF1F0;color:#A63C3C}
+body[data-theme="dark"] .badge.b-no_answer{background:#3A2226;color:#F2B8B5}
+#root .orders-table td.order-time .meta{display:none}
+@media (max-width:760px){#root .orders-table td.order-time .meta{display:block}}
+#root .orders-table td.order-time{min-width:104px}
+  #root .orders-table tr.order-row>td[data-label="إجراء"] .btn[data-order]{flex:2}
+
+/* ===== v162 الجولة الثانية: تباين AA، هيدر داكن، وفصل زر الحذف ===== */
+#root .sub{color:#4A5C6E}
+#root .meta{color:#5A6B7D}
+body[data-theme="dark"] #root .sub,
+body[data-theme="dark"] #root .meta{color:#A9BACC}
+
+body[data-theme="dark"] .top{background:#192537;border-bottom:1px solid #314256}
+body[data-theme="dark"] .top .input,
+body[data-theme="dark"] .top .select{background:#0F1B2A;color:#E8F0F8;border-color:#314256}
+body[data-theme="dark"] .top .btn.soft{background:#22334A;color:#CFE0F2}
+body[data-theme="dark"] .top .btn.primary{background:#0E5095;color:#fff}
+
+#root .order-actions [data-v39-order-delete]{background:transparent!important;color:#A63C3C!important;border:1px solid #E3C4C4!important;margin-inline-start:12px!important;padding:8px 10px!important;font-size:12px!important;font-weight:700!important;box-shadow:none!important;opacity:.85}
+#root .order-actions [data-v39-order-delete]:hover{background:#FDECEC!important;opacity:1}
+body[data-theme="dark"] #root .order-actions [data-v39-order-delete]{border-color:#5A3A3A!important;color:#F2B8B5!important}
+body[data-theme="dark"] #root .order-actions [data-v39-order-delete]:hover{background:#3A2226!important}
+
+/* ===== v162 الجولة الثالثة: تحديد جماعي وتغيير حالة لمجموعة ===== */
+#root .orders-table th.order-check,
+#root .orders-table td.order-check{width:36px;padding-inline-start:10px;text-align:center}
+#root .row-check{width:18px;height:18px;accent-color:#0E5095;cursor:pointer;margin:0}
+#root .bulk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 14px;border:1px solid #DCE6F1;border-radius:12px;background:#F1F6FC}
+#root .bulk-bar.has-selection{border-color:#B9D3EE;background:#E7F1FC}
+#root .bulk-bar .bulk-all{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#2B3F55;cursor:pointer}
+#root .bulk-bar .bulk-count{font-size:13px;font-weight:800;color:#12395F;min-width:78px}
+#root .bulk-bar .select{max-width:180px}
+#root .bulk-bar .btn{white-space:nowrap}
+#root .bulk-bar .btn[disabled]{opacity:.5;cursor:not-allowed}
+body[data-theme="dark"] #root .bulk-bar{background:#16273C;border-color:#2A3E55}
+body[data-theme="dark"] #root .bulk-bar.has-selection{background:#1B3049;border-color:#3A5573}
+body[data-theme="dark"] #root .bulk-bar .bulk-all,
+body[data-theme="dark"] #root .bulk-bar .bulk-count{color:#CFE0F2}
+body[data-theme="dark"] #root .row-check{accent-color:#4C8DD6}
+
+@media (max-width:760px){
+  #root .bulk-bar{position:sticky;top:0;z-index:5;margin:0 0 10px;padding:10px 12px;gap:8px}
+  #root .bulk-bar .bulk-count{flex:1 1 auto}
+  #root .bulk-bar .select{flex:1 1 130px;max-width:none}
+  #root .bulk-bar .btn{flex:1 1 auto}
+  #root .orders-table tr.order-row{position:relative;padding-inline-start:44px}
+  #root .orders-table tr.order-row>td.order-check{position:absolute;top:14px;inset-inline-start:14px;display:block;width:auto;padding:0}
+  #root .orders-table tr.order-row>td.order-check::before{display:none}
+  #root .row-check{width:20px;height:20px}
+}
+
+/* ===== v162 الجولة الرابعة: تحميل تدريجي (pagination) وقص اسم المنتج لسطرين ===== */
+#root .orders-table td.order-product{max-width:260px}
+#root .orders-table td.order-product .prod-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;word-break:break-word;line-height:1.55}
+#root .pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between;margin:12px 0 0;padding:10px 14px;border:1px solid #DCE6F1;border-radius:12px;background:#F7FAFD}
+#root .pager .pager-info{font-size:13px;font-weight:700;color:#2B3F55}
+#root .pager .pager-size{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#2B3F55}
+#root .pager .pager-size .select{max-width:90px}
+#root .pager .pager-nav{display:inline-flex;align-items:center;gap:8px}
+#root .pager .pager-pos{font-size:13px;font-weight:800;color:#12395F;white-space:nowrap}
+#root .pager .btn[disabled]{opacity:.45;cursor:not-allowed}
+body[data-theme="dark"] #root .pager{background:#16273C;border-color:#2A3E55}
+body[data-theme="dark"] #root .pager .pager-info,
+body[data-theme="dark"] #root .pager .pager-size,
+body[data-theme="dark"] #root .pager .pager-pos{color:#CFE0F2}
+
+@media (max-width:760px){
+  #root .pager{gap:8px;padding:10px 12px}
+  #root .pager .pager-info{flex:1 1 100%}
+  #root .pager .pager-nav{flex:1 1 100%;justify-content:space-between}
+  #root .pager .pager-size{flex:1 1 100%}
+}
+
+/* ===== v162 الجولة الخامسة: تشطيب الموبايل (مسافات الكارد + مساحة أمان للفوتر) ===== */
+@media (max-width:760px){
+  #root .orders-table tr.order-row{gap:12px 14px;margin:0 0 12px;padding:14px;padding-inline-start:44px}
+  #root .orders-table tr.order-row>td{gap:4px}
+  #root .orders-table tr.order-row>td::before{font-size:10.5px;font-weight:800;letter-spacing:.2px;color:#5A6B7D}
+  #root .orders-table tr.order-row>td.order-product{max-width:none}
+  #root .orders-table tr.order-row>td[data-label="القيمة"]{font-size:16px}
+  #root .orders-table tr.order-row>td[data-label="الوقت"]{align-items:flex-end}
+  #root .orders-table tr.order-row>td[data-label="إجراء"]{margin-top:2px;padding-top:12px;border-top:1px solid var(--line,#E6EAF0)}
+  #root .orders-table tr.order-row>td.order-check{top:16px;inset-inline-start:14px}
+  #root .pager{margin:0 0 calc(88px + env(safe-area-inset-bottom,0px));padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px))}
+}
+body[data-theme="dark"] #root .orders-table tr.order-row>td[data-label="إجراء"]{border-top-color:#2A3E55}
+#root .pager .btn.is-off{opacity:.45;cursor:not-allowed}
+body[data-theme="dark"] #root .pager .btn.is-off{opacity:.5}
+
+/* ===== v162 الجولة الخامسة: تسريب ألوان الفاتح في الوضع الداكن ===== */
+body[data-theme="dark"] #root .tabs .tab.active{background:#17324B;color:#DCEBFA;border-color:#2A4B6E}
+body[data-theme="dark"] #root .tabs .tab.active .tab-count{background:#0E5095;color:#fff}
+body[data-theme="dark"] #root .page-head .btn.soft,
+body[data-theme="dark"] #root .bulk-bar .btn.soft{background:#22334A;color:#CFE0F2;border-color:#314256}
+body[data-theme="dark"] #root .page-head .btn.soft:hover,
+body[data-theme="dark"] #root .bulk-bar .btn.soft:hover{background:#2A3E57}
