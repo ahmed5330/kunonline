@@ -1,7 +1,6 @@
 import app from './index-production-sync.js';
 import {handleJtHistoryReconcile} from './jt-history-reconcile.js';
 import {handleMobileAppUpdate} from './mobile-app-update.js';
-import {handleOrdersPage} from './orders-page-route.js';
 
 const MOBILE_UPDATE_SCRIPT='<script src="/v2/modules-v107-mobile-app-update.js?v=107.0" data-kun-mobile-app-update="1"></script>';
 
@@ -60,8 +59,6 @@ export default {
     if(mobileUpdate)return mobileUpdate;
     const handled=await handleJtHistoryReconcile({request,env,ctx,delegate:app});
     if(handled)return handled;
-    const ordersPage=await handleOrdersPage({request,env,ctx,delegate:app});
-    if(ordersPage)return ordersPage;
     const response=await app.fetch(request,env,ctx);
     const diagnosed=await augmentEasyOrdersHealth(request,response,env);
     return injectMobileUpdateUi(request,diagnosed);
