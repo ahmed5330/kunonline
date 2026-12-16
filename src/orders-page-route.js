@@ -60,24 +60,6 @@ export async function handleOrdersPage({ request, env, ctx, delegate }) {
     }
     const scoped = await scopeRequest(request, env, me, requested);
     const storeId = scoped?.scope?.storeId || null;
-    // Lightweight change probe for polling: GET /api/orders/page?since=<ISO8601>
-    // returns no rows, only whether anything newer exists. Read-only.
-    const sinceParam = String(url.searchParams.get('since') || '').trim();
-    if (sinceParam) {
-      const probe = await env.DB.prepare(
-        "SELECT COUNT(*) AS new_count, MAX(COALESCE(NULLIF(TRIM(created_at),''), NULLIF(TRIM(date),''), '')) AS latest FROM orders WHERE client_id = ? AND COALESCE(NULLIF(TRIM(created_at),''), NULLIF(TRIM(date),''), '') > ?"
-      ).bind(requested, sinceParam).first();
-      return json({
-        since: sinceParam,
-        latest: probe?.latest || sinceParam,
-        changed: Number(probe?.new_count || 0) > 0,
-        newCount: Number(probe?.new_count || 0),
-        rows: [],
-        total: null,
-        counts: null,
-        probe: true
-      });
-    }
     const params = url.searchParams;
     const plan = buildOrdersPageQuery({
       clientId: requested,
@@ -92,6 +74,36 @@ export async function handleOrdersPage({ request, env, ctx, delegate }) {
       sort: params.get('sort'),
       dir: params.get('dir')
     });
+    // Lightweight change probe for polling: GET /api/orders/page?probe=1
+    // Returns only the aggregates the screen already shows (total + per-state counts),
+    // so a client can detect any change (new order, status move, delete) without
+    // downloading rows. Read-only; no schema change. Compare the token with the
+    // previous one and reload only when it differs.
+    if (String(params.get('probe') || '') === '1') {
+      const probeTotalRow = await env.DB.prepare(plan.totalSql).bind(...plan.totalBinds).first();
+      const { results: probeStateRows } = await env.DB.prepare(plan.countsSql).bind(...plan.countsBinds).all();
+      const probeCounts = {};
+      for (const row of probeStateRows || []) probeCounts[row.state || 'unknown'] = Number(row.c) || 0;
+      const latestDateSql = plan.totalSql.replace(
+        'SELECT COUNT(*) AS total FROM orders',
+        "SELECT MAX(CASE WHEN date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN date END) AS latestDate FROM orders"
+      );
+      const latestRow = await env.DB.prepare(latestDateSql).bind(...plan.totalBinds).first();
+      const token = JSON.stringify([Number(probeTotalRow?.total) || 0, probeCounts]);
+      return json({
+        probe: true,
+        token,
+        total: Number(probeTotalRow?.total) || 0,
+        counts: probeCounts,
+        latestDate: latestRow?.latestDate || null,
+        rows: [],
+        limit: plan.limit,
+        offset: plan.offset,
+        tab: plan.tab,
+        sort: plan.sort,
+        dir: plan.dir
+      });
+    }
     const totalRow = await env.DB.prepare(plan.totalSql).bind(...plan.totalBinds).first();
     const { results } = await env.DB.prepare(plan.pageSql).bind(...plan.pageBinds).all();
     const { results: stateRows } = await env.DB.prepare(plan.countsSql).bind(...plan.countsBinds).all();
