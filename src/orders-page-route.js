@@ -60,6 +60,24 @@ export async function handleOrdersPage({ request, env, ctx, delegate }) {
     }
     const scoped = await scopeRequest(request, env, me, requested);
     const storeId = scoped?.scope?.storeId || null;
+    // Lightweight change probe for polling: GET /api/orders/page?since=<ISO8601>
+    // returns no rows, only whether anything newer exists. Read-only.
+    const sinceParam = String(url.searchParams.get('since') || '').trim();
+    if (sinceParam) {
+      const probe = await env.DB.prepare(
+        "SELECT COUNT(*) AS new_count, MAX(COALESCE(NULLIF(TRIM(created_at),''), NULLIF(TRIM(date),''), '')) AS latest FROM orders WHERE client_id = ? AND COALESCE(NULLIF(TRIM(created_at),''), NULLIF(TRIM(date),''), '') > ?"
+      ).bind(requested, sinceParam).first();
+      return json({
+        since: sinceParam,
+        latest: probe?.latest || sinceParam,
+        changed: Number(probe?.new_count || 0) > 0,
+        newCount: Number(probe?.new_count || 0),
+        rows: [],
+        total: null,
+        counts: null,
+        probe: true
+      });
+    }
     const params = url.searchParams;
     const plan = buildOrdersPageQuery({
       clientId: requested,
