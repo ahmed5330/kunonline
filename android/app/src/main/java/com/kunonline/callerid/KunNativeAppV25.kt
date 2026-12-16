@@ -1738,8 +1738,12 @@ private fun V25Settings(
                     Text("مراقبة دائمة في الخلفية", color = KunColors.Ink, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (monitoring) "شغالة — الطلبات بتوصل بالصوت حتى لو التطبيق مقفول"
-                        else "مقفولة — التنبيه ممكن يتأخر لحد ١٥ دقيقة",
+                        when {
+                            monitoring && OrderAlerts.stoppedBySystemAt(context) > 0L ->
+                                "أندرويد وقفها — بترجع لوحدها أول ما تفتح التطبيق"
+                            monitoring -> "شغالة — صوت فوري حتى لو التطبيق مقفول"
+                            else -> "مقفولة — التنبيه ممكن يتأخر لحد ١٥ دقيقة"
+                        },
                         color = KunColors.Ink2, style = MaterialTheme.typography.labelSmall, maxLines = 2
                     )
                 }

@@ -30,6 +30,7 @@ object OrderAlerts {
     private const val KEY_ENABLED = "background_enabled"
     private const val KEY_LAST_AT = "last_poll_at"
     private const val KEY_LAST_OK = "last_poll_ok"
+    private const val KEY_STOPPED_AT = "stopped_at"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -52,6 +53,17 @@ object OrderAlerts {
     fun lastPoll(context: Context): Pair<Long, Boolean> {
         val store = prefs(context)
         return store.getLong(KEY_LAST_AT, 0L) to store.getBoolean(KEY_LAST_OK, false)
+    }
+
+    /** Android stopped the monitor (foreground-service time limit or a task kill). */
+    internal fun markStoppedBySystem(context: Context) {
+        prefs(context).edit().putLong(KEY_STOPPED_AT, System.currentTimeMillis()).apply()
+    }
+
+    internal fun stoppedBySystemAt(context: Context): Long = prefs(context).getLong(KEY_STOPPED_AT, 0L)
+
+    internal fun clearStoppedBySystem(context: Context) {
+        prefs(context).edit().remove(KEY_STOPPED_AT).apply()
     }
 
     fun enable(context: Context) {
@@ -89,6 +101,7 @@ class OrderAlertService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        OrderAlerts.clearStoppedBySystem(this)
         createChannel()
         startForegroundCompat(buildNotification(lastPollText()))
         loop = scope.launch {
@@ -131,6 +144,17 @@ class OrderAlertService : Service() {
         loop?.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * Android 15 can time-limit foreground service types (dataSync/mediaProcessing get six hours
+     * per 24h and are then stopped through this callback). The monitor runs as `specialUse`, which
+     * has no such cap, but a clean stop here means the platform can never kill the app for it.
+     */
+    override fun onTimeout(startId: Int) {
+        OrderAlerts.markStoppedBySystem(this)
+        loop?.cancel()
+        stopSelf()
     }
 
     private fun lastPollText(): String {
@@ -179,10 +203,14 @@ class OrderAlertService : Service() {
     }
 
     private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        // `specialUse` has no 6-hour/24h cap (only dataSync and mediaProcessing do), so the
+        // monitor keeps running while the app is closed. dataSync stays declared for older devices.
+        when {
+            Build.VERSION.SDK_INT >= 34 ->
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            Build.VERSION.SDK_INT >= 29 ->
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else -> startForeground(NOTIFICATION_ID, notification)
         }
     }
 
