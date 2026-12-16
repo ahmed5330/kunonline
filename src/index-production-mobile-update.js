@@ -66,6 +66,31 @@ function shouldUsePreviewBackend(request){
   return path.startsWith('/api/')||path.startsWith('/webhooks/')||path.startsWith('/webhook/');
 }
 
+// slim=1 for /api/state: the state payload is built by the Preview backend, so the
+// orders/customers arrays are stripped here before the response leaves Production.
+// Without the flag the Preview response is returned untouched (byte-for-byte).
+async function slimStateResponse(request,response){
+  try{
+    if(!response||!response.ok)return response;
+    const url=new URL(request.url);
+    if(url.pathname!=='/api/state')return response;
+    if(url.searchParams.get('slim')!=='1')return response;
+    const data=await response.clone().json();
+    if(!data||typeof data!=='object'||Array.isArray(data))return response;
+    data.orders=[];
+    data.customers=[];
+    data.slim=true;
+    const headers=new Headers(response.headers);
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+    headers.delete('etag');
+    headers.set('content-type','application/json; charset=utf-8');
+    return new Response(JSON.stringify(data),{status:response.status,statusText:response.statusText,headers});
+  }catch(_){
+    return response;
+  }
+}
+
 async function websiteWithDirectAndroidDownload(request,env){
   const url=new URL(request.url);
   if(request.method!=='GET'||!HTML_PATHS.has(url.pathname))return null;
@@ -328,7 +353,7 @@ export default {
       const preview=await previewFetch(request,env);
       if(preview){
         const tracked=await syncInventoryTrackingAfterResponse({request,response:preview,env:dataEnv,actor:'production'});
-        return reconcileFinancePresentation(request,tracked,dataEnv);
+        return reconcileFinancePresentation(request,await slimStateResponse(request,tracked),dataEnv);
       }
     }
 
