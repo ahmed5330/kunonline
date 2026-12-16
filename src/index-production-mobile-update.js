@@ -321,7 +321,7 @@ export default {
 
     // Paged orders list: must run in Production before the /api/* Preview forwarding,
     // but against the canonical data env because the orders live in PREVIEW_DB.
-    const ordersPage=await handleOrdersPage({request,env:dataEnv,ctx,delegate:app});
+    const ordersPage=await handleOrdersPage({request,env:dataEnv,ctx,delegate});
     if(ordersPage)return ordersPage;
 
     if(shouldUsePreviewBackend(request)){
