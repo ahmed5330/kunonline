@@ -1,0 +1,81 @@
+name: D1 ops (backup / migrate)
+
+# Manual only: no push and no pull_request trigger, and nothing in here deploys
+# the Worker. This workflow touches the D1 database only.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "backup = export D1 into an artifact | migrate = apply a SQL file to D1"
+        required: true
+        default: backup
+        type: choice
+        options:
+          - backup
+          - migrate
+      sql_file:
+        description: "SQL file to apply (migrate only)"
+        required: false
+        default: "ops/sql/2026-12-16-orders-seq-no.sql"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-ops
+  cancel-in-progress: false
+
+env:
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  D1_DATABASE: kunonline
+
+jobs:
+  backup:
+    if: ${{ inputs.mode == 'backup' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Export D1 (remote)
+        run: |
+          set -euo pipefail
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          mkdir -p d1-backup
+          npx wrangler d1 export "$D1_DATABASE" --remote --config wrangler.production.toml --output "d1-backup/${D1_DATABASE}-${stamp}.sql"
+          ls -lh d1-backup
+          echo "--- INSERT INTO statements in the export ---"
+          grep -c 'INSERT INTO' d1-backup/*.sql || true
+          echo "--- CREATE TABLE statements in the export ---"
+          grep -c 'CREATE TABLE' d1-backup/*.sql || true
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-backup-${{ github.run_id }}
+          path: d1-backup/*.sql
+          if-no-files-found: error
+          retention-days: 30
+
+  migrate:
+    if: ${{ inputs.mode == 'migrate' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Apply SQL file
+        run: |
+          set -euo pipefail
+          file="${{ inputs.sql_file }}"
+          test -f "$file"
+          echo "Applying $file"
+          npx wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --file "$file"
+      - name: Verify orders seq_no
+        run: |
+          npx wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --command "SELECT COUNT(*) AS total, COUNT(seq_no) AS numbered, COUNT(*) - COUNT(DISTINCT client_id || ':' || seq_no) AS duplicates FROM orders;"
