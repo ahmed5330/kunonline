@@ -53,8 +53,7 @@ data class CsOrderUi(
     val paymentStatus: String = "unknown"
 )
 
-data class CustomerServiceBoardResult(
-    val ok: Boolean,
+data class CustomerServiceBoardResult(    val ok: Boolean,
     val message: String,
     val clientId: String = "",
     val role: String = "",
@@ -64,8 +63,7 @@ data class CustomerServiceBoardResult(
     val stateLabels: Map<String, String> = emptyMap()
 )
 
-data class CustomerServiceJsonResult(
-    val ok: Boolean,
+data class CustomerServiceJsonResult(    val ok: Boolean,
     val message: String,
     val data: JSONObject = JSONObject()
 )
@@ -81,6 +79,8 @@ data class CustomerServiceEditorData(
 
 object KunCustomerServiceApi {
     private const val BASE_URL = "https://app.kun-online.com"
+    // Cursor for the lightweight new-order tail (separate from the notification cursor).
+    private const val LIVE_PREFS = "kun_cs_live_orders"
     // Preserve the already parsed board while the authenticated sync cursor is unchanged.
     @Volatile private var boardCacheKey = ""
     @Volatile private var boardCacheRevision = -1
@@ -233,8 +233,52 @@ object KunCustomerServiceApi {
         }.getOrElse { CustomerServiceBoardResult(false, "تعذر الاتصال بخدمة العملاء") }
     }
 
-    fun fetchHistory(context: Context, orderId: String): CustomerServiceJsonResult = withClient(context) { cookie, clientId ->
-        val response = request("GET", "/api/customer-service/orders/${enc(orderId)}/history?clientId=${enc(clientId)}", cookie)
+    /**
+     * Live tail of the new-order feed for the customer-service screen.
+     *
+     * The full board is ~700 KB for a big queue and takes ~2 s of server work, so polling it every
+     * few seconds is what made this screen feel slow. This reads the same cursor feed the order
+     * notification already uses (a few hundred bytes) and returns only the orders created since the
+     * last check: a brand-new order can be shown at once, and the heavy board is only re-read when
+     * something really changed. It keeps its own cursor; sharing the notification cursor would make
+     * the notification poller skip orders.
+     */
+    @Synchronized fun pollNewOrders(context: Context): List<CsOrderUi> {
+        val cookie = cookie(context) ?: return emptyList()
+        val scope = KunApi.resolveScope(cookie, context)
+        if (scope.clientId.isBlank()) return emptyList()
+        val prefs = context.getSharedPreferences(LIVE_PREFS, Context.MODE_PRIVATE)
+        val session = Integer.toHexString((cookie + scope.clientId).hashCode())
+        val after = prefs.getString("after_$session", null)
+        val path = if (after == null) "/api/mobile/order-alerts" else
+            "/api/mobile/order-alerts?after=${enc(after)}&afterId=" +
+                enc(prefs.getString("id_$session", "").orEmpty())
+        val response = request("GET", path, cookie)
+        if (response.code !in 200..299) return emptyList()
+        val root = json(response)
+        if (!root.optBoolean("ok")) return emptyList()
+        val nextAfter = root.optString("nextAfter")
+        if (nextAfter.isBlank()) return emptyList()
+        val rows = root.optJSONArray("orders")
+        val fresh = buildList {
+            if (rows != null) for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                csOrderFromAlert(row)?.let { add(it) }
+            }
+        }
+        prefs.edit()
+            .putString("after_$session", nextAfter)
+            .putString("id_$session", root.optString("nextId"))
+            .apply()
+        return fresh
+    }
+
+    /** Forget the live cursor (logout or store switch) so another store's orders are never replayed. */
+    fun resetLiveCursor(context: Context) {
+        context.getSharedPreferences(LIVE_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    fun fetchHistory(context: Context, orderId: String): CustomerServiceJsonResult = withClient(context) { cookie, clientId ->        val response = request("GET", "/api/customer-service/orders/${enc(orderId)}/history?clientId=${enc(clientId)}", cookie)
         if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر تحميل سجل الأوردر")
         CustomerServiceJsonResult(true, "تم تحميل السجل", json(response))
     }
@@ -421,5 +465,53 @@ object KunCustomerServiceApi {
         productLines = o.optJSONArray("productLines") ?: JSONArray(),
         groupNotes = o.optJSONArray("groupNotes") ?: JSONArray(),
         paymentStatus = o.optString("paymentStatus", "unknown")
+    )
+}
+
+/**
+ * Card row built from the lightweight new-order feed, shown the moment an order lands and
+ * replaced a second later by the full board row (contact count, payment state, notes).
+ */
+internal fun csOrderFromAlert(row: JSONObject): CsOrderUi? {
+    val id = row.optString("id")
+    val clientId = row.optString("clientId")
+    val storeId = row.optString("storeId")
+    if (id.isBlank() || clientId.isBlank() || storeId.isBlank()) return null
+    val createdAt = row.optString("createdAt")
+    return CsOrderUi(
+        id = id,
+        clientId = clientId,
+        storeId = storeId,
+        storeName = row.optString("storeName").ifBlank { "متجر" },
+        ref = row.optString("ref"),
+        date = createdAt.take(10),
+        createdAt = createdAt,
+        name = row.optString("customerName"),
+        phone = row.optString("customerPhone"),
+        gov = row.optString("governorate"),
+        address = "",
+        product = row.optString("productName"),
+        productId = "",
+        variantId = "",
+        productNote = row.optString("productNote"),
+        qty = row.optInt("quantity", 1).coerceAtLeast(1),
+        unitPrice = 0.0,
+        total = row.optDouble("total", 0.0),
+        source = "",
+        customerNote = "",
+        awb = "",
+        state = "pending",
+        checkpoint = "",
+        deferUntil = "",
+        stockBatchId = "",
+        stockBatchName = "",
+        stockAllocationStatus = "",
+        contactCount = 0,
+        latestInternalNote = "",
+        returnedFromDeferredToday = false,
+        history = JSONArray(),
+        contactLog = JSONArray(),
+        raw = row,
+        paymentStatus = "unknown"
     )
 }

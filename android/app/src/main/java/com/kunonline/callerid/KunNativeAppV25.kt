@@ -503,6 +503,8 @@ fun KunNativeAppV25(
                                                     snapshot = null
                                                     newOrdersNotice = ""
                                                     lastSyncAt = 0L
+                                                    // The live new-order cursor belongs to the previous store.
+                                                    KunCustomerServiceApi.resetLiveCursor(context)
                                                     currentStore = ScopeInfo(option.clientId, option.storeId)
                                                     message = result.message
                                                     loading = false
@@ -549,6 +551,7 @@ fun KunNativeAppV25(
                                     onLogout = {
                                         KunApi.logout(context)
                                         OrderAlertService.stop(context)
+                                        KunCustomerServiceApi.resetLiveCursor(context)
                                         CallActivityStore.clear(context)
                                         SyncJobService.cancel(context)
                                         loggedIn = false
@@ -1346,7 +1349,7 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
             }
             else -> LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(vertical = 14.dp),
+                contentPadding = PaddingValues(top = 14.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 items(visible, key = { it.id }) { order ->

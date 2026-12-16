@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -370,8 +371,36 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         scope.launch { performBoardRefresh(keepOrderId) }
     }
 
-    ForegroundPolling(storeFilter to stateFilter, intervalMillis = 15_000L) {
+    // Safety net only: the heavy board (~700 KB for a big queue) is re-read once a minute, and the
+    // lightweight live feed below is what makes a new order appear within seconds.
+    ForegroundPolling(storeFilter to stateFilter, intervalMillis = 60_000L) {
         performBoardRefresh(quiet = true)
+    }
+
+    // Live tail: a few hundred bytes every 8s. A new order is prepended at once, then the full
+    // board row replaces it so contact count, payment state and notes arrive too.
+    var liveNotice by remember { mutableStateOf("") }
+    ForegroundPolling("cs-live-orders", intervalMillis = 8_000L) {
+        val fresh = withContext(Dispatchers.IO) { KunCustomerServiceApi.pollNewOrders(context) }
+        val current = board
+        if (fresh.isEmpty() || current == null) return@ForegroundPolling
+        val known = current.orders.mapTo(HashSet()) { it.id }
+        val additions = fresh.filter { it.id !in known && (storeFilter.isBlank() || it.storeId == storeFilter) }
+        // A new order is pending; on a tab that hides pending orders there is nothing to show.
+        if (additions.isEmpty() || stateFilter !in setOf("all", "pending", "contacting")) {
+            return@ForegroundPolling
+        }
+        board = current.copy(orders = additions + current.orders)
+        liveNotice = if (additions.size == 1) "وصل أوردر جديد — ظهر في أول القائمة"
+        else "وصل ${additions.size} أوردر جديد — ظهروا في أول القائمة"
+        delay(1_500)
+        performBoardRefresh(keepOrderId = selectedOrder?.id, quiet = true)
+    }
+    LaunchedEffect(liveNotice) {
+        if (liveNotice.isNotBlank()) {
+            delay(4_000)
+            liveNotice = ""
+        }
     }
 
     val allOrders = board?.orders.orEmpty()
@@ -472,6 +501,20 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         if (loading && board != null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
+        if (liveNotice.isNotBlank()) {
+            Surface(
+                color = KunColors.PineSoft,
+                shape = KunRadius,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    liveNotice,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = KunColors.Pine, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
         if (loading && board == null) {
             Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -479,7 +522,7 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         } else if (filtered.isEmpty()) {
             V23Empty(if (board == null) "الطلبات غير متاحة حاليًا" else if (allOrders.isEmpty()) "لا توجد أوردرات خدمة عملاء متاحة" else "لا توجد نتائج مطابقة")
         } else {
-            LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(filtered, key = { it.id }) { order ->
                     V23CustomerServiceCard(
                         order = order,
