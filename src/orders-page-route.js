@@ -49,7 +49,9 @@ async function currentUser(delegate, request, env, ctx) {
 
 export async function handleOrdersPage({ request, env, ctx, delegate }) {
   const url = new URL(request.url);
-  if (url.pathname !== '/api/orders/page' || request.method !== 'GET') return null;
+  const isPage = url.pathname === '/api/orders/page';
+  const isSummary = url.pathname === '/api/mobile/summary';
+  if ((!isPage && !isSummary) || request.method !== 'GET') return null;
   try {
     const me = await currentUser(delegate, request, env, ctx);
     requirePermission(me, 'orders', 'read');
@@ -61,6 +63,7 @@ export async function handleOrdersPage({ request, env, ctx, delegate }) {
     const scoped = await scopeRequest(request, env, me, requested);
     const storeId = scoped?.scope?.storeId || null;
     const params = url.searchParams;
+    if (isSummary) return await mobileSummary({ env, params, clientId: requested, storeId });
     const plan = buildOrdersPageQuery({
       clientId: requested,
       storeId,
@@ -123,3 +126,78 @@ export async function handleOrdersPage({ request, env, ctx, delegate }) {
     return json({ error: error?.message || 'تعذر تحميل صفحة الطلبات', code: error?.code || 'ORDERS_PAGE_FAILED' }, error?.status || 500);
   }
 }
+
+// GET /api/mobile/summary — small aggregate snapshot for the mobile home screen.
+// Read-only: no schema change, no migration. Same tenant/store scoping as the
+// orders page. Period filter is optional (from/to on the order date).
+const SUMMARY_STATES = ['pending', 'no_answer', 'confirmed', 'preparing', 'shipped', 'signed', 'collected', 'cancelled'];
+const CONFIRMED_STATES = ['confirmed', 'preparing', 'shipped', 'signed', 'collected'];
+const DELIVERED_STATES = ['signed', 'collected'];
+
+async function mobileSummary({ env, params, clientId, storeId }) {
+  const where = ['client_id = ?'];
+  const binds = [clientId];
+  if (storeId) { where.push('store_id = ?'); binds.push(storeId); }
+  const from = String(params.get('from') || '').trim();
+  const to = String(params.get('to') || '').trim();
+  if (from) { where.push("date(COALESCE(NULLIF(TRIM(date),''),created_at)) >= date(?)"); binds.push(from); }
+  if (to) { where.push("date(COALESCE(NULLIF(TRIM(date),''),created_at)) <= date(?)"); binds.push(to); }
+  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const recentLimit = Math.min(20, Math.max(1, Number(params.get('limit')) || 10));
+
+  const { results: stateRows } = await env.DB.prepare(
+    `SELECT state, COUNT(*) AS c FROM orders ${whereSql} GROUP BY state`
+  ).bind(...binds).all();
+
+  const counts = {};
+  for (const key of SUMMARY_STATES) counts[key] = 0;
+  let total = 0;
+  for (const row of stateRows || []) {
+    const key = row.state || 'unknown';
+    const value = Number(row.c) || 0;
+    counts[key] = value;
+    total += value;
+  }
+
+  const totals = await env.DB.prepare(
+    `SELECT COALESCE(SUM(total),0) AS revenue_all,
+            COALESCE(SUM(CASE WHEN state IN ('signed','collected') THEN total ELSE 0 END),0) AS revenue_collected,
+            COALESCE(AVG(total),0) AS avg_total
+       FROM orders ${whereSql}`
+  ).bind(...binds).first();
+
+  const { results: recentRows } = await env.DB.prepare(
+    `SELECT id, ref, name, state, total, date, created_at
+       FROM orders ${whereSql}
+      ORDER BY COALESCE(NULLIF(TRIM(date),''),created_at) DESC, created_at DESC
+      LIMIT ?`
+  ).bind(...binds, recentLimit).all();
+
+  const confirmed = CONFIRMED_STATES.reduce((sum, key) => sum + (counts[key] || 0), 0);
+  const delivered = DELIVERED_STATES.reduce((sum, key) => sum + (counts[key] || 0), 0);
+  const pct = value => (total ? Math.round((value / total) * 1000) / 10 : 0);
+
+  return json({
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    scope: { clientId, storeId: storeId || null, from: from || null, to: to || null },
+    total,
+    counts,
+    revenue: {
+      all: Math.round(Number(totals?.revenue_all) || 0),
+      collected: Math.round(Number(totals?.revenue_collected) || 0)
+    },
+    avgOrderValue: Math.round(Number(totals?.avg_total) || 0),
+    rates: { confirmation: pct(confirmed), delivery: pct(delivered) },
+    recentLimit,
+    recent: (recentRows || []).map(row => ({
+      id: row.id,
+      ref: row.ref || null,
+      name: row.name || null,
+      state: row.state || null,
+      total: Math.round(Number(row.total) || 0),
+      date: row.date || null,
+      createdAt: row.created_at || null
+    }))
+  });
+        }
