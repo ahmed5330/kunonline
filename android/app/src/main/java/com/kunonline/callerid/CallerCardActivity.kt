@@ -202,7 +202,10 @@ class CallerCardActivity : Activity() {
         }
         if (!locked) addLine(customer.phone, 15f, ink, true)
         if (!locked && customer.storeName.isNotBlank()) addLine("المتجر: ${customer.storeName}", 13f, chrome, true)
-        if (!locked) addLine(listOfNotNull(customer.orderRef?.takeUnless { it.startsWith("easyorders:", true) || it.length > 28 }?.let { "طلب $it" }, stateText(customer.status).takeIf { it.isNotBlank() }).joinToString(" • "), 13f, chrome, true)
+        if (!locked) addLine(listOfNotNull(
+            callerDisplayRef(customer.orderRef).takeIf { it.isNotBlank() }?.let { "طلب $it" },
+            stateText(customer.status).takeIf { it.isNotBlank() }
+        ).joinToString(" • "), 13f, chrome, true)
         val paymentHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun displayPayment(status: String?) {
             paymentHost.removeAllViews()
@@ -225,10 +228,11 @@ class CallerCardActivity : Activity() {
             body.addView(paymentHost)
         }
         if (!locked) {
-            addLine(listOfNotNull(customer.product, customer.total?.let { "الإجمالي ${it.toInt()} ج.م" }).joinToString(" • "), 14f, ink)
-            addLine(listOfNotNull(customer.gov, customer.address).filter { !it.isNullOrBlank() }.joinToString(" — "), 13f)
+            addLine("الإجمالي ${callerPriceText(customer.total)}", 16f, ink, true)
+            customer.product?.takeIf { it.isNotBlank() }?.let { addLine(it, 14f, ink) }
+            addLine(callerCompactAddress(customer.gov, customer.address), 13f)
             customer.note?.takeIf { it.isNotBlank() }?.let { addLine("ملاحظة: $it", 13f) }
-            if (customer.previousOrders > 0) addLine("له ${customer.previousOrders} طلب سابق", 12f)
+            addLine(callerPreviousOrdersText(customer.previousOrders), 12f, if (customer.previousOrders > 0) chrome else ink2, true)
         }
         val detailsHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

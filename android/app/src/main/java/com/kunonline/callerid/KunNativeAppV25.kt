@@ -84,7 +84,8 @@ fun KunNativeAppV25(
     activity: MainActivity,
     onOpenCollaboration: () -> Unit = {},
     onOpenSystemSections: () -> Unit = {},
-    homeRequest: Int = 0
+    homeRequest: Int = 0,
+    settingsRequest: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -95,6 +96,8 @@ fun KunNativeAppV25(
     var lastRefreshElapsed by remember { mutableLongStateOf(0L) }
     var message by remember { mutableStateOf("") }
     var syncError by remember { mutableStateOf("") }
+    var syncNotice by remember { mutableStateOf("") }
+    var consecutiveFailures by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf(MobileV25Tab.HOME) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var newOrdersNotice by remember { mutableStateOf("") }
@@ -110,6 +113,11 @@ fun KunNativeAppV25(
 
     LaunchedEffect(homeRequest) {
         if (homeRequest > 0) selected = MobileV25Tab.HOME
+    }
+
+    // One settings screen, reachable from the header gear and from the sections list.
+    LaunchedEffect(settingsRequest) {
+        if (settingsRequest > 0) selected = MobileV25Tab.SETTINGS
     }
 
     fun rawOrderIds(value: CommerceSnapshot?): Set<String> {
@@ -129,6 +137,7 @@ fun KunNativeAppV25(
         val now = SystemClock.elapsedRealtime()
         if (v25SkipSilentRefresh(silent, snapshot != null, now, lastRefreshElapsed, minIntervalMs)) return
         refreshing = true
+        syncNotice = ""
         if (!silent) loading = true
         val previous = snapshot
         val hadSnapshot = previous != null
@@ -144,6 +153,7 @@ fun KunNativeAppV25(
         lastRefreshElapsed = if (result.ok) SystemClock.elapsedRealtime() else 0L
         if (result.ok) {
             syncError = ""
+            consecutiveFailures = 0
             lastSyncAt = CustomerCache.lastSyncedAt(context)
             // No JSON changes: do not replace Compose state, parse the order
             // list again or show loading on the screen.
@@ -166,7 +176,15 @@ fun KunNativeAppV25(
                 // Store permission was revoked: never keep displaying stale data.
                 snapshot = null
             }
-            syncError = result.message
+            consecutiveFailures += 1
+            // One dropped poll on a weak mobile connection is not news: keep the saved
+            // data on screen and retry quietly instead of showing a red failure.
+            if (consecutiveFailures >= 2 || !hadSnapshot || result.accessDenied) {
+                syncError = result.message
+                syncNotice = ""
+            } else {
+                syncNotice = "تعذر التحديث الآن — البيانات المعروضة محفوظة، وسيُعاد المحاولة تلقائيًا"
+            }
             if (manual || !hadSnapshot || result.accessDenied) message = result.message
             if (!KunApi.hasSession(context)) {
                 snapshot = null
@@ -187,7 +205,7 @@ fun KunNativeAppV25(
             val saved = withContext(Dispatchers.IO) { KunApi.cachedSnapshotFromDisk(context) }
             if (loggedIn && snapshot == null && saved != null) {
                 snapshot = saved
-                syncError = "تُعرض بيانات محفوظة على الهاتف إلى أن يكتمل التحديث"
+                syncNotice = "تُعرض بيانات محفوظة على الهاتف إلى أن يكتمل التحديث"
             }
         }
     }
@@ -399,6 +417,8 @@ fun KunNativeAppV25(
                                     displayName = displayName,
                                     dataReady = snapshot != null,
                                     syncError = syncError,
+                                    syncNotice = syncNotice,
+                                    refreshing = refreshing,
                                     onRefresh = { refresh(true) },
                                     newOrdersNotice = newOrdersNotice,
                                     storeOptions = storeOptions,
@@ -477,6 +497,10 @@ fun KunNativeAppV25(
                                     activity = activity,
                                     snapshot = snapshot ?: CommerceSnapshot(),
                                     lastSyncAt = lastSyncAt,
+                                    storeLabel = currentStore.storeId.ifBlank { "" }.let { id ->
+                                        storeOptions.firstOrNull { it.storeId == id }?.storeName.orEmpty()
+                                    },
+                                    onOpenSections = onOpenSystemSections,
                                     onRefresh = { refresh(true) },
                                     onLogout = {
                                         KunApi.logout(context)
@@ -609,6 +633,8 @@ private fun V25Home(
     displayName: String,
     dataReady: Boolean,
     syncError: String,
+    syncNotice: String,
+    refreshing: Boolean,
     onRefresh: () -> Unit,
     newOrdersNotice: String,
     storeOptions: List<MobileStoreOption>,
@@ -731,7 +757,29 @@ private fun V25Home(
                     TextButton(onClick = onRefresh) { Text("إعادة محاولة التحميل") }
                 }
             }
-        } else if (dataReady && orders.isEmpty() && rawOrderCount > 0) {
+        } else if (refreshing) {
+            item {
+                KunSectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = KunColors.Chrome
+                        )
+                        Column {
+                            Text("جاري تحديث البيانات", color = KunColors.Ink, fontWeight = FontWeight.Bold)
+                            if (dataReady) Text(
+                                "البيانات المحفوظة معروضة لحين اكتمال التحديث",
+                                color = KunColors.Ink2, style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (syncNotice.isNotBlank()) {
+            item {
+                Text(syncNotice, color = KunColors.Ink3, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        if (dataReady && orders.isEmpty() && rawOrderCount > 0) {
             item {
                 KunSectionCard {
                     Text("لا توجد طلبات في $periodLabel، لكن توجد $rawOrderCount طلب في الفترات الأخرى.", color = KunColors.Ink2)
@@ -740,11 +788,28 @@ private fun V25Home(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                V25SummaryTile("إجمالي قيمة الطلبات", if (dataReady) v25Money(total) else "—",
-                    Icons.Outlined.Payments, KunColors.Chrome, Modifier.weight(1f))
-                V25SummaryTile("إجمالي الطلبات", if (dataReady) orders.size.toString() else "—",
-                    Icons.Outlined.Inventory2, KunColors.Pine, Modifier.weight(1f))
+            // Same headline numbers the web command center leads with, computed from
+            // the orders already on the device (no extra request on the home screen).
+            val metrics = remember(snapshot) { v25HomeMetrics(snapshot.orders) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V25MetricTile("الإيرادات المحصلة", if (dataReady) v25Money(metrics.revenue) else "—",
+                        "من الأوردرات المسلّمة والمحصّلة", KunColors.Pine, Modifier.weight(1f))
+                    V25MetricTile("الربح بعد التكاليف", if (dataReady) v25Money(metrics.profit) else "—",
+                        "قبل مصاريف الإعلانات", if (metrics.profit >= 0) KunColors.Chrome else KunColors.Brick, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V25MetricTile("نسبة التأكيد", if (dataReady) metrics.confirmRate else "—",
+                        "${metrics.confirmed} من ${orders.size} طلب", KunColors.Gold, Modifier.weight(1f))
+                    V25MetricTile("نسبة التسليم", if (dataReady) metrics.deliveryRate else "—",
+                        "${metrics.delivered} من ${orders.size} طلب", KunColors.Pine, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V25MetricTile("متوسط قيمة الطلب", if (dataReady) v25Money(metrics.aov) else "—",
+                        "لكل طلب في الفترة", KunColors.Chrome, Modifier.weight(1f))
+                    V25MetricTile("إجمالي الطلبات", if (dataReady) orders.size.toString() else "—",
+                        if (dataReady) v25Money(total) else "—", KunColors.Ink2, Modifier.weight(1f))
+                }
             }
         }
         item {
@@ -824,6 +889,58 @@ private fun V25Home(
 }
 
 private data class V25StatusStat(val label: String, val count: Int, val icon: ImageVector, val tone: Color)
+
+internal data class V25HomeMetrics(
+    val revenue: Double,
+    val profit: Double,
+    val confirmRate: String,
+    val deliveryRate: String,
+    val aov: Double,
+    val confirmed: Int,
+    val delivered: Int
+)
+
+/** Headline numbers staff act on, derived only from the authorised orders on the device. */
+internal fun v25HomeMetrics(orders: List<OrderUi>): V25HomeMetrics {
+    val delivered = orders.count { it.state == "signed" || it.state == "collected" }
+    val confirmed = orders.count {
+        it.state in setOf("confirmed", "preparing", "shipped", "signed", "collected")
+    }
+    val revenue = orders.filter { it.state == "signed" || it.state == "collected" }.sumOf { it.total }
+    val gross = orders.sumOf { it.total }
+    val costs = orders.sumOf { it.productCost + it.shippingCost + it.otherCost }
+    val size = orders.size
+    fun pct(part: Int) = if (size == 0) "—" else String.format(Locale.US, "%.0f%%", part * 100.0 / size)
+    return V25HomeMetrics(
+        revenue = revenue,
+        profit = gross - costs,
+        confirmRate = pct(confirmed),
+        deliveryRate = pct(delivered),
+        aov = if (size == 0) 0.0 else gross / size,
+        confirmed = confirmed,
+        delivered = delivered
+    )
+}
+
+@Composable
+private fun V25MetricTile(
+    title: String, value: String, hint: String, tone: Color, modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier, shape = KunRadius,
+        colors = CardDefaults.cardColors(containerColor = KunColors.Surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = KunColors.Ink2, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(value, color = KunColors.Ink, style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(hint, color = KunColors.Ink3, style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.width(28.dp).height(3.dp).clip(KunRadius).background(tone))
+        }
+    }
+}
 
 @Composable
 private fun V25SummaryTile(
@@ -1306,6 +1423,8 @@ private fun V25Settings(
     activity: MainActivity,
     snapshot: CommerceSnapshot,
     lastSyncAt: Long,
+    storeLabel: String,
+    onOpenSections: () -> Unit,
     onRefresh: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -1318,7 +1437,26 @@ private fun V25Settings(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        KunPageIntro("إعدادات التطبيق", "المكالمات والمزامنة تعمل في الخلفية تلقائيًا")
+        KunPageIntro("إعدادات التطبيق", "كل إعدادات التطبيق في مكان واحد")
+        KunSectionCard(Modifier.fillMaxWidth()) {
+            Text("الحساب والمتجر", style = MaterialTheme.typography.titleLarge)
+            Text(
+                if (storeLabel.isBlank()) "المتجر الحالي: غير محدد" else "المتجر الحالي: $storeLabel",
+                color = KunColors.Ink2, style = MaterialTheme.typography.bodySmall
+            )
+            Text("تسجيل الخروج من الحساب في آخر الصفحة.", color = KunColors.Ink3, style = MaterialTheme.typography.labelSmall)
+        }
+        KunSectionCard(Modifier.fillMaxWidth()) {
+            Text("الإشعارات", style = MaterialTheme.typography.titleLarge)
+            val notifications = if (android.os.Build.VERSION.SDK_INT < 33) true else OrderNotifications.permissionGranted(context)
+            KunStatusDot(notifications, if (notifications) "تنبيه الأوردر الجديد مفعّل" else "تنبيه الأوردر الجديد غير مسموح")
+            if (!notifications) {
+                OutlinedButton(
+                    onClick = { activity.maybeRequestOrderNotifications() },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("السماح بالإشعارات") }
+            }
+        }
         KunSectionCard(Modifier.fillMaxWidth()) {
             Text("Caller ID", style = MaterialTheme.typography.titleLarge)
             KunStatusDot(callerRole, if (callerRole) "Caller ID مفعّل" else "فعّل دور Caller ID")
@@ -1347,6 +1485,19 @@ private fun V25Settings(
                 Spacer(Modifier.width(7.dp))
                 Text("مزامنة الآن")
             }
+        }
+        KunSectionCard(Modifier.fillMaxWidth()) {
+            Text("الطباعة والأقسام", style = MaterialTheme.typography.titleLarge)
+            Text("الطباعة والشحن والمالية والمخزون وغيرها من أقسام التطبيق.", color = KunColors.Ink2, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = onOpenSections, modifier = Modifier.fillMaxWidth()) { Text("فتح أقسام التطبيق") }
+        }
+        KunSectionCard(Modifier.fillMaxWidth()) {
+            Text("التحديثات", style = MaterialTheme.typography.titleLarge)
+            Text("الإصدار الحالي ${BuildConfig.VERSION_NAME}", color = KunColors.Ink2, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(
+                onClick = { AppUpdateManager.checkForUpdate(activity) },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("فحص التحديثات") }
         }
         KunSectionCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {

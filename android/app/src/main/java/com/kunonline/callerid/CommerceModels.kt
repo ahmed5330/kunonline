@@ -22,7 +22,12 @@ data class OrderUi(
     val storeId: String = "",
     val lastEditBy: String = "",
     val lastEditAt: String = "",
-    val paymentStatus: String = "unknown"
+    val paymentStatus: String = "unknown",
+    val productCost: Double = 0.0,
+    val shippingCost: Double = 0.0,
+    val otherCost: Double = 0.0,
+    val discountAmount: Double = 0.0,
+    val refundAmount: Double = 0.0
 )
 
 data class CustomerUi(
@@ -111,7 +116,12 @@ object CommerceParser {
                     storeId = o.str("storeId").ifBlank { o.str("store_id") },
                     lastEditBy = lastEdit(o).optString("byName").ifBlank { lastEdit(o).optString("by") },
                     lastEditAt = lastEdit(o).optString("at"),
-                    paymentStatus = o.str("paymentStatus").ifBlank { "unknown" }
+                    paymentStatus = o.str("paymentStatus").ifBlank { "unknown" },
+                    productCost = o.num("productCost"),
+                    shippingCost = o.num("shippingCost"),
+                    otherCost = o.num("otherCost"),
+                    discountAmount = o.num("discountAmount"),
+                    refundAmount = o.num("refundAmount")
                 )
             )
         }

@@ -43,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -97,7 +98,11 @@ private val NATIVE_CLIENT_SECTIONS = NativeClientSection.entries.toList()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MobileSystemSectionsDialog(onDismiss: () -> Unit, onHome: () -> Unit = onDismiss) {
+fun MobileSystemSectionsDialog(
+    onDismiss: () -> Unit,
+    onHome: () -> Unit = onDismiss,
+    onOpenSettings: () -> Unit = onDismiss
+) {
     var selected by remember { mutableStateOf<NativeClientSection?>(null) }
 
     BackHandler {
@@ -109,7 +114,9 @@ fun MobileSystemSectionsDialog(onDismiss: () -> Unit, onHome: () -> Unit = onDis
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = KunColors.Ground) {
-            Column(Modifier.fillMaxSize()) {
+            // Keep the bottom home row above the system navigation bar instead of
+            // letting it be clipped by the gesture bar on long screens.
+            Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                 Box(Modifier.weight(1f)) {
                     if (selected == null) {
                 Scaffold(
@@ -149,7 +156,9 @@ fun MobileSystemSectionsDialog(onDismiss: () -> Unit, onHome: () -> Unit = onDis
                                 title = section.label,
                                 detail = section.description,
                                 glyph = kunSectionGlyph(section.name),
-                                onClick = { selected = section }
+                                onClick = {
+                                    if (section == NativeClientSection.SETTINGS) onOpenSettings() else selected = section
+                                }
                             )
                         }
                     }

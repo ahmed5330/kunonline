@@ -36,6 +36,7 @@ fun KunNativeAppV26(activity: MainActivity) {
     var showCollaboration by remember { mutableStateOf(false) }
     var showSystemSections by remember { mutableStateOf(false) }
     var homeRequest by remember { mutableIntStateOf(0) }
+    var settingsRequest by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -63,7 +64,8 @@ fun KunNativeAppV26(activity: MainActivity) {
                 activity = activity,
                 onOpenCollaboration = { showCollaboration = true },
                 onOpenSystemSections = { showSystemSections = true },
-                homeRequest = homeRequest
+                homeRequest = homeRequest,
+                settingsRequest = settingsRequest
             )
 
             if (hasSession && !showAddOrder && !showCollaboration && !showSystemSections) {
@@ -108,6 +110,10 @@ fun KunNativeAppV26(activity: MainActivity) {
 
             if (showSystemSections) {
                 MobileSystemSectionsDialog(
+                    onOpenSettings = {
+                        showSystemSections = false
+                        settingsRequest++
+                    },
                     onDismiss = { showSystemSections = false },
                     onHome = {
                         showSystemSections = false
