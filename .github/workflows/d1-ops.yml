@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           stamp="$(date -u +%Y%m%dT%H%M%SZ)"
           mkdir -p d1-backup
-          npx wrangler d1 export "$D1_DATABASE" --remote --config wrangler.production.toml --output "d1-backup/${D1_DATABASE}-${stamp}.sql"
+          npx --yes wrangler d1 export "$D1_DATABASE" --remote --config wrangler.production.toml --output "d1-backup/${D1_DATABASE}-${stamp}.sql" --yes
           ls -lh d1-backup
           echo "--- INSERT INTO statements in the export ---"
           grep -c 'INSERT INTO' d1-backup/*.sql || true
@@ -75,7 +75,7 @@ jobs:
           file="${{ inputs.sql_file }}"
           test -f "$file"
           echo "Applying $file"
-          npx wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --file "$file"
+          npx --yes wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --file "$file" --yes
       - name: Verify orders seq_no
         run: |
-          npx wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --command "SELECT COUNT(*) AS total, COUNT(seq_no) AS numbered, COUNT(*) - COUNT(DISTINCT client_id || ':' || seq_no) AS duplicates FROM orders;"
+          npx --yes wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --command "SELECT COUNT(*) AS total, COUNT(seq_no) AS numbered, COUNT(*) - COUNT(DISTINCT client_id || ':' || seq_no) AS duplicates FROM orders;"
