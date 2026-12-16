@@ -109,12 +109,6 @@ object CallerOverlay {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
-            if (!locked && customer.phone.isNotBlank()) headerText.addView(TextView(app).apply {
-                text = customer.phone
-                textSize = 12.5f
-                setTextColor(0xFFD3E4F4.toInt())
-                setPadding(0, app.dp(2), 0, 0)
-            })
             header.addView(headerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             // The amount is the one number staff ask for first: it belongs next to the name.
             val priceView = TextView(app).apply {
@@ -192,15 +186,21 @@ object CallerOverlay {
                 })
             }
             if (!locked) {
-                val chips = LinearLayout(app).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, app.dp(1), 0, app.dp(4))
-                }
+                if (!locked) line(customer.phone, 13f, INK, true)
                 val reference = callerDisplayRef(customer.orderRef)
-                if (reference.isNotBlank()) addChip(chips, "طلب $reference", 0xFFEAF1F8.toInt(), CHROME)
-                addChip(chips, stateText(customer.status), 0xFFEAF1F8.toInt(), INK)
-                if (customer.storeName.isNotBlank()) addChip(chips, customer.storeName, 0xFFEAF1F8.toInt(), INK2)
-                if (chips.childCount > 0) body.addView(chips)
+                val orderBits = listOfNotNull(
+                    reference.takeIf { it.isNotBlank() }?.let { "طلب $it" },
+                    stateText(customer.status).takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+                if (!locked) line(orderBits, 12.5f, CHROME, true)
+                if (customer.storeName.isNotBlank()) {
+                    val chips = LinearLayout(app).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, app.dp(1), 0, app.dp(4))
+                    }
+                    addChip(chips, customer.storeName, 0xFFEAF1F8.toInt(), INK2)
+                    body.addView(chips)
+                }
                 displayPayment(customer.paymentStatus)
                 body.addView(paymentHost)
                 line(callerCompactAddress(customer.gov, customer.address), 12.5f, INK2, maxLines = 2)
@@ -245,7 +245,7 @@ object CallerOverlay {
                     isAllCaps = false
                     setTextColor(textColor)
                     textSize = textSizeSp
-                    maxLines = 1
+                    maxLines = 2
                     minHeight = app.dp(heightDp)
                     minimumHeight = app.dp(heightDp)
                     minWidth = 0
@@ -294,13 +294,13 @@ object CallerOverlay {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER
                     }
-                    val confirmed = actionButton("تم التأكيد", PINE, Color.WHITE).apply {
+                    val confirmed = actionButton("تم\nالتأكيد", PINE, Color.WHITE).apply {
                         setOnClickListener { button -> decision(button as Button, orderId, "confirmed") }
                     }
-                    val noAnswer = actionButton("العميل لا يرد", 0xFFE9A21F.toInt(), Color.WHITE).apply {
+                    val noAnswer = actionButton("العميل\nلا يرد", 0xFFE9A21F.toInt(), Color.WHITE).apply {
                         setOnClickListener { button -> decision(button as Button, orderId, "no_answer") }
                     }
-                    val cancelled = actionButton("العميل لغى", 0xFFDD5364.toInt(), Color.WHITE).apply {
+                    val cancelled = actionButton("العميل\nلغى", 0xFFDD5364.toInt(), Color.WHITE).apply {
                         setOnClickListener { button -> decision(button as Button, orderId, "cancelled") }
                     }
                     primary.addView(confirmed, weighted(confirmed, 1.15f, 44))
@@ -316,7 +316,7 @@ object CallerOverlay {
             }
             if (!locked) {
                 customer.orderId?.takeIf { it.isNotBlank() }?.let { orderId ->
-                    val edit = actionButton("تعديل J&T", CHROME, Color.WHITE, 38, 11f).apply {
+                    val edit = actionButton("تعديل بيانات\nالشحن J&T", CHROME, Color.WHITE, 40, 10.5f).apply {
                         setOnClickListener {
                             dismiss()
                             runCatching {
@@ -330,7 +330,7 @@ object CallerOverlay {
                             }.onFailure { Toast.makeText(app, "تعذر فتح بيانات J&T", Toast.LENGTH_SHORT).show() }
                         }
                     }
-                    secondary.addView(edit, weighted(edit, 1.15f, 38))
+                    secondary.addView(edit, weighted(edit, 1.3f, 40))
                     val notes = actionButton("الملاحظات", SURFACE2, INK, 38, 11f).apply {
                         setOnClickListener {
                             dismiss()
@@ -369,7 +369,7 @@ object CallerOverlay {
             val maxWidth = app.resources.displayMetrics.widthPixels - app.dp(24)
             // Limit the entire window, including buttons and header, to half the display.
             // The weighted scroll view consumes only the remaining space.
-            val maxHeight = (app.resources.displayMetrics.heightPixels * 44 / 100).coerceAtLeast(1)
+            val maxHeight = (app.resources.displayMetrics.heightPixels / 2).coerceAtLeast(1)
             val params = WindowManager.LayoutParams(
                 maxWidth,
                 maxHeight,
