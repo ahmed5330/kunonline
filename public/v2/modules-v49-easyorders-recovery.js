@@ -19,10 +19,20 @@
     const {cid,sid}=await K.scope(),q=new URLSearchParams();if(cid)q.set('clientId',cid);if(sid)q.set('storeId',sid);
     return K.api(`/api/commerce/order-sync/recovery-status?${q}`);
   }
+  let statusCache={at:0,value:null,inFlight:false};
+  const STATUS_TTL=5*60*1000;
   async function refreshBadge(){
     const badge=document.getElementById('easyOrdersRecoveryState');if(!badge)return;
+    const fresh=!!statusCache.value&&(Date.now()-statusCache.at)<STATUS_TTL;
+    if(!fresh&&statusCache.inFlight)return;
     try{
-      const status=await scopedStatus(),state=status.status||'waiting_for_short_id',remaining=Number(status.estimatedRemaining||0);
+      let status=statusCache.value;
+      if(!fresh){
+        statusCache.inFlight=true;
+        try{status=await scopedStatus();statusCache={at:Date.now(),value:status,inFlight:false};}
+        finally{statusCache.inFlight=false;}
+      }
+      const state=status.status||'waiting_for_short_id',remaining=Number(status.estimatedRemaining||0);
       badge.textContent=state==='catching_up'?`${label(state)} · ${remaining} متبقي`:label(state);
       badge.dataset.status=state;
       badge.title=`إجمالي المسترجع تلقائيًا: ${Number(status.recoveredTotal||0)}`;
