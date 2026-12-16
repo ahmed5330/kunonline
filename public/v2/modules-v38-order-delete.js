@@ -3,7 +3,16 @@
   const K=window.KunActionsV23;if(!K)throw new Error('KunActionsV23 core missing');
   let mePromise=null;
   const currentMe=()=>mePromise||(mePromise=K.api('/api/me').catch(()=>null));
-  const allowed=async()=>['admin','client','ops'].includes((await currentMe())?.role);
+  // The API deletes only for staff accounts that hold the `orders_delete`
+  // permission (src/index.js: isStaff(user) && can(user,'orders_delete')).
+  // Gate the button on the same rule so it is never a dead button for a role
+  // the server will reject.
+  const allowed=async()=>{
+    const me=await currentMe();
+    if(!me||!me.role||me.role==='client')return false;
+    const perms=Array.isArray(me.perms)?me.perms:[];
+    return perms.includes('orders_delete');
+  };
   const styleDelete=button=>{
     button.style.color='#B42318';
     button.style.background='#FFF1F0';
