@@ -5,6 +5,7 @@ import {handleFinancialAccountingOS} from './accounting-faos-api.js';
 import {routeProductionCodRead} from './production-cod-read-fallback.js';
 import app from './index-production-jt-history.js';
 import {handlePublicSiteReviews} from './public-site-reviews.js';
+import {handleOrdersPage} from './orders-page-route.js';
 import {handleAIMarketing} from './ai-marketing-analyst.js';
 import {handleMobileSync} from './mobile-state-sync.js';
 import {handleMobileAppUpdate} from './mobile-app-update.js';
@@ -317,6 +318,11 @@ export default {
 
     const website=await websiteWithDirectAndroidDownload(request,env);
     if(website)return website;
+
+    // Paged orders list: must run in Production before the /api/* Preview forwarding,
+    // but against the canonical data env because the orders live in PREVIEW_DB.
+    const ordersPage=await handleOrdersPage({request,env:dataEnv,ctx,delegate:app});
+    if(ordersPage)return ordersPage;
 
     if(shouldUsePreviewBackend(request)){
       const preview=await previewFetch(request,env);
