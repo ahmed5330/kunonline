@@ -39,6 +39,17 @@ class CallerCardActivity : Activity() {
     private val surface = 0xFFFFFFFF.toInt()
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    /** Keep the whole card inside the screen: only the body scrolls when the
+     *  authorised order details are long, so short cards leave no empty gap. */
+    private fun capBodyHeight(root: View, card: View, body: ScrollView) {
+        val available = (root.height * 0.88f).toInt()
+        if (available <= 0 || card.height <= available) return
+        val fixedHeight = card.height - body.height
+        val allowed = (available - fixedHeight).coerceAtLeast(dp(140))
+        body.layoutParams = (body.layoutParams as LinearLayout.LayoutParams).apply { height = allowed }
+        card.requestLayout()
+    }
     private fun rounded(color: Int, radiusDp: Float): GradientDrawable = GradientDrawable().apply {
         setColor(color)
         cornerRadius = radiusDp * resources.displayMetrics.density
@@ -167,23 +178,51 @@ class CallerCardActivity : Activity() {
             elevation = dp(8).toFloat()
         }
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(16), dp(20), dp(14))
             background = rounded(chrome, 20f)
         }
-        header.addView(TextView(this).apply {
+        val headerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        headerText.addView(TextView(this).apply {
             text = if (incoming) "مكالمة واردة" else "مكالمة صادرة"
             textSize = 12f
             setTextColor(Color.WHITE)
             alpha = .78f
         })
-        header.addView(TextView(this).apply {
+        headerText.addView(TextView(this).apply {
             text = if (locked) "عميل كن أونلاين" else customer.name.ifBlank { "عميل كن أونلاين" }
             textSize = 22f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             setPadding(0, dp(3), 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         })
+        header.addView(headerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        // One total, in the header: the body never repeats the price.
+        if (!locked) {
+            val priceBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                background = rounded(0xFF1E4E7A.toInt(), 12f)
+            }
+            priceBox.addView(TextView(this).apply {
+                text = "الإجمالي"
+                textSize = 10f
+                setTextColor(0xFFC9DFF3.toInt())
+                gravity = Gravity.CENTER
+            })
+            priceBox.addView(TextView(this).apply {
+                text = callerPriceText(customer.total)
+                textSize = 19f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+            })
+            header.addView(priceBox)
+        }
         card.addView(header)
 
         val body = LinearLayout(this).apply {
@@ -228,7 +267,6 @@ class CallerCardActivity : Activity() {
             body.addView(paymentHost)
         }
         if (!locked) {
-            addLine("الإجمالي ${callerPriceText(customer.total)}", 16f, ink, true)
             customer.product?.takeIf { it.isNotBlank() }?.let { addLine(it, 14f, ink) }
             addLine(callerCompactAddress(customer.gov, customer.address), 13f)
             customer.note?.takeIf { it.isNotBlank() }?.let { addLine("ملاحظة: $it", 13f) }
@@ -246,9 +284,13 @@ class CallerCardActivity : Activity() {
             })
             body.addView(detailsHost)
         }
-        card.addView(ScrollView(this).apply {
+        val bodyScroll = ScrollView(this).apply {
             addView(body)
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(280)))
+        }
+        card.addView(bodyScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -256,10 +298,12 @@ class CallerCardActivity : Activity() {
         }
         fun action(label: String, bg: Int, fg: Int, click: (Button) -> Unit): Button =
             Button(this).apply {
-                text = label
+                // Single-line labels with one shared height and type size.
+                text = label.replace('\n', ' ')
                 isAllCaps = false
                 textSize = 11f
-                maxLines = 2
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 setTextColor(fg)
                 backgroundTintList = ColorStateList.valueOf(bg)
                 minWidth = 0
@@ -297,32 +341,36 @@ class CallerCardActivity : Activity() {
                 val buttons = listOf(
                     action("العميل\nلا يرد", 0xFFB45309.toInt(), Color.WHITE) { decision(it, orderId, "no_answer") },
                     action("تم\nالتأكيد", pine, Color.WHITE) { decision(it, orderId, "confirmed") },
-                    action("العميل\nلغى", 0xFFAE3446.toInt(), Color.WHITE) { decision(it, orderId, "cancelled") },
-                    action("تعديل بيانات\nالشحن J&T", chrome, Color.WHITE) {
-                        startActivity(Intent(this@CallerCardActivity, CallerJntOrderEditActivity::class.java).apply {
-                            putExtra(CallerJntOrderEditActivity.EXTRA_ORDER_ID, orderId)
-                            putExtra(CallerJntOrderEditActivity.EXTRA_CLIENT_ID, customer.clientId)
-                            putExtra(CallerJntOrderEditActivity.EXTRA_STORE_ID, customer.storeId)
-                            putExtra(CallerJntOrderEditActivity.EXTRA_SHIPPING_ONLY, true)
-                        })
-                        finish()
-                    }
+                    action("العميل\nلغى", 0xFFAE3446.toInt(), Color.WHITE) { decision(it, orderId, "cancelled") }
                 )
                 buttons.forEach { row.addView(it, LinearLayout.LayoutParams(0, dp(54), 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
                 actions.addView(row)
             }
         }
-        val secondary = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        val secondary = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         if (!locked) {
             customer.orderId?.takeIf { it.isNotBlank() }?.let { id ->
-                secondary.addView(action("الملاحظات", ground, ink) { showAddNote(id, customer.clientId) })
+                // Shipping edit is a secondary action, like the rest of this row.
+                secondary.addView(action("تعديل بيانات\nالشحن J&T", ground, chrome) {
+                    startActivity(Intent(this@CallerCardActivity, CallerJntOrderEditActivity::class.java).apply {
+                        putExtra(CallerJntOrderEditActivity.EXTRA_ORDER_ID, id)
+                        putExtra(CallerJntOrderEditActivity.EXTRA_CLIENT_ID, customer.clientId)
+                        putExtra(CallerJntOrderEditActivity.EXTRA_STORE_ID, customer.storeId)
+                        putExtra(CallerJntOrderEditActivity.EXTRA_SHIPPING_ONLY, true)
+                    })
+                    finish()
+                }, LinearLayout.LayoutParams(0, dp(44), 1.45f).apply { setMargins(dp(2), 0, dp(2), 0) })
+                secondary.addView(action("الملاحظات", ground, ink) { showAddNote(id, customer.clientId) },
+                    LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
             }
         }
-        secondary.addView(action("إغلاق", ground, ink2) { finish() })
+        secondary.addView(action("إغلاق", ground, ink2) { finish() },
+            LinearLayout.LayoutParams(0, dp(44), 0.8f).apply { setMargins(dp(2), 0, dp(2), 0) })
         actions.addView(secondary)
         card.addView(actions)
         root.addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         setContentView(root)
+        root.post { capBodyHeight(root, card, bodyScroll) }
         if (!locked && !customer.orderId.isNullOrBlank()) {
             thread(name = "kun-call-card-details") {
                 val result = KunCustomerServiceApi.fetchOrderDetails(this, customer.orderId,
@@ -334,6 +382,7 @@ class CallerCardActivity : Activity() {
                             val latestPayment = result.data.optJSONObject("order")?.optString("paymentStatus")
                             if (!latestPayment.isNullOrBlank()) displayPayment(latestPayment)
                             renderCallerFullDetails(this, detailsHost, result.data)
+                            capBodyHeight(root, card, bodyScroll)
                         }
                         else detailsHost.addView(TextView(this).apply {
                             text = "تعذر تحميل التفاصيل: ${result.message}"

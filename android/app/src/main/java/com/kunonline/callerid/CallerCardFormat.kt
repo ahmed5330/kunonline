@@ -16,15 +16,20 @@ internal fun callerDisplayRef(orderRef: String?): String {
     return if (cleaned.length > 16) "#" + cleaned.takeLast(6) else cleaned
 }
 
+/** One amount as Latin digits with thousands separators.
+ *  Whole pounds stay whole: 600.0 reads "600", never "600.0". */
+internal fun callerPriceNumber(total: Double): String {
+    val whole = total.toLong()
+    return if (total - whole >= 0.005)
+        String.format(Locale.US, "%,.2f", total).trimEnd('0').trimEnd('.')
+    else String.format(Locale.US, "%,d", whole)
+}
+
 /** Total in Egyptian pounds, or a dash when the payload has no price.
  *  Latin digits with thousands separators so the amount reads at a glance. */
 internal fun callerPriceText(total: Double?): String {
     if (total == null || total <= 0.0) return "—"
-    val whole = total.toLong()
-    val text = if (total - whole >= 0.5)
-        String.format(Locale.US, "%,.2f", total).trimEnd('0').trimEnd('.')
-    else String.format(Locale.US, "%,d", whole)
-    return "$text ج.م"
+    return callerPriceNumber(total) + " ج.م"
 }
 
 /** Previous-order count as a short sentence; a first-time caller says so. */

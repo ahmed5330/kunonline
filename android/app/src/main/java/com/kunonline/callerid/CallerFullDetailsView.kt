@@ -115,8 +115,10 @@ internal fun renderCallerProductSummary(context: Context, target: LinearLayout, 
                 item.optString("note").takeIf { it.isNotBlank() }?.let { add(it) }
             }
             item.optString("sku").takeIf { it.isNotBlank() }?.let { add("كود المنتج: $it") }
+            // The header already carries the order total: a unit price only adds
+            // information when the line has more than one piece.
             val price = item.optDouble("price", item.optDouble("unitPrice", Double.NaN))
-            if (price.isFinite()) add("سعر القطعة: $price ج.م")
+            if (price.isFinite() && quantity > 1) add("سعر القطعة: ${callerPriceNumber(price)} ج.م")
         }
         if (attributes.isNotEmpty()) add(attributes.joinToString(" • "))
     }

@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,7 +58,9 @@ fun KunNativeAppV26(activity: MainActivity) {
         withContext(Dispatchers.IO) { OrderNotifications.poll(context) }
     }
 
-    MaterialTheme {
+    // The shell must use the app palette: a bare MaterialTheme made the add
+    // button render in Material purple over the home cards.
+    KunTheme {
         Box {
             KunNativeAppV25(
                 activity = activity,
@@ -76,10 +78,11 @@ fun KunNativeAppV26(activity: MainActivity) {
                         .zIndex(20f),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    FilledTonalButton(
+                    Button(
                         onClick = { showAddOrder = true },
                         modifier = Modifier.height(46.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(23.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null)
                         Text("إضافة")

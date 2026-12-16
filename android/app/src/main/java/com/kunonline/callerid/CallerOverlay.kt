@@ -230,10 +230,14 @@ object CallerOverlay {
                 // Keep the initial card responsive; product lines appear when available.
                 body.addView(detailsHost)
             }
-            card.addView(ScrollView(app).apply {
+            val bodyScroll = ScrollView(app).apply {
                 isFillViewport = false
                 addView(body)
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            }
+            card.addView(bodyScroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
 
             val actions = LinearLayout(app).apply {
                 orientation = LinearLayout.VERTICAL
@@ -241,11 +245,14 @@ object CallerOverlay {
             }
             fun actionButton(label: String, fill: Int, textColor: Int, heightDp: Int = 44, textSizeSp: Float = 11.5f): Button =
                 Button(app).apply {
-                    text = label
+                    // One line per button, identical height and type size, so the
+                    // action row reads as one control strip instead of a ragged stack.
+                    text = label.replace('\n', ' ')
                     isAllCaps = false
                     setTextColor(textColor)
                     textSize = textSizeSp
-                    maxLines = 2
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
                     minHeight = app.dp(heightDp)
                     minimumHeight = app.dp(heightDp)
                     minWidth = 0
@@ -316,7 +323,7 @@ object CallerOverlay {
             }
             if (!locked) {
                 customer.orderId?.takeIf { it.isNotBlank() }?.let { orderId ->
-                    val edit = actionButton("تعديل بيانات\nالشحن J&T", CHROME, Color.WHITE, 40, 10.5f).apply {
+                    val edit = actionButton("تعديل بيانات\nالشحن J&T", SURFACE2, CHROME, 40, 10.5f).apply {
                         setOnClickListener {
                             dismiss()
                             runCatching {
@@ -330,8 +337,8 @@ object CallerOverlay {
                             }.onFailure { Toast.makeText(app, "تعذر فتح بيانات J&T", Toast.LENGTH_SHORT).show() }
                         }
                     }
-                    secondary.addView(edit, weighted(edit, 1.3f, 40))
-                    val notes = actionButton("الملاحظات", SURFACE2, INK, 38, 11f).apply {
+                    secondary.addView(edit, weighted(edit, 1.45f, 40))
+                    val notes = actionButton("الملاحظات", SURFACE2, INK, 40, 10.5f).apply {
                         setOnClickListener {
                             dismiss()
                             runCatching {
@@ -345,9 +352,9 @@ object CallerOverlay {
                             }.onFailure { Log.w("KunCallerOverlay", "Cannot open order notes", it) }
                         }
                     }
-                    secondary.addView(notes, weighted(notes, 1f, 38))
+                    secondary.addView(notes, weighted(notes, 1f, 40))
                 }
-                val open = actionButton("فتح التطبيق", SURFACE2, INK, 38, 11f).apply {
+                val open = actionButton("فتح التطبيق", SURFACE2, INK, 40, 10.5f).apply {
                     setOnClickListener {
                         dismiss()
                         runCatching {
@@ -357,22 +364,24 @@ object CallerOverlay {
                         }
                     }
                 }
-                secondary.addView(open, weighted(open, 1f, 38))
+                secondary.addView(open, weighted(open, 1f, 40))
             }
-            val close = actionButton("إغلاق", SURFACE2, INK2, 38, 11f).apply {
+            val close = actionButton("إغلاق", SURFACE2, INK2, 40, 10.5f).apply {
                 setOnClickListener { dismiss() }
             }
-            secondary.addView(close, weighted(close, 0.8f, 38))
+            secondary.addView(close, weighted(close, 0.8f, 40))
             actions.addView(secondary)
             card.addView(actions)
 
             val maxWidth = app.resources.displayMetrics.widthPixels - app.dp(24)
             // Limit the entire window, including buttons and header, to half the display.
-            // The weighted scroll view consumes only the remaining space.
-            val maxHeight = (app.resources.displayMetrics.heightPixels / 2).coerceAtLeast(1)
+            val halfScreen = (app.resources.displayMetrics.heightPixels / 2).coerceAtLeast(1)
+            // The reviewed card keeps about a third of the screen and grows only
+            // when the product list needs it: no fixed-height gap above the buttons.
+            val maxHeight = (halfScreen * 4 / 5).coerceAtLeast(app.dp(260))
             val params = WindowManager.LayoutParams(
                 maxWidth,
-                maxHeight,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -386,6 +395,19 @@ object CallerOverlay {
                 wm.addView(card, params)
                 currentView = card
                 currentManager = wm
+                // Cap only the scrollable body once the card really is taller than the
+                // design height; a short card keeps its buttons right under the products.
+                card.post {
+                    if (currentView !== card) return@post
+                    if (card.height > maxHeight) {
+                        val fixedHeight = card.height - bodyScroll.height
+                        val allowed = (maxHeight - fixedHeight).coerceAtLeast(app.dp(88))
+                        bodyScroll.layoutParams = (bodyScroll.layoutParams as LinearLayout.LayoutParams).apply {
+                            height = allowed
+                        }
+                        card.requestLayout()
+                    }
+                }
                 // Never leave visible customer/order details after the device locks.
                 // The overlay is recreated on the next eligible call, not on unlock.
                 val receiver = object : BroadcastReceiver() {

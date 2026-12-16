@@ -44,28 +44,22 @@ object KunV3 {
 fun KunGreetingHero(name: String, period: String, modifier: Modifier = Modifier) {
     val dayGreeting = if (LocalTime.now().hour in 5..11) "صباح الخير" else "مساء الخير"
     val headline = if (name.isBlank()) dayGreeting else "$dayGreeting يا $name"
-    Box(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-            .background(Brush.horizontalGradient(listOf(KunV3.Navy, KunV3.Blue)))
+    // One quiet line instead of a full navy banner: the banner pushed the numbers
+    // down and its empty bottom edge read as a broken image once the feed scrolled.
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // The decoration never participates in hit-testing or overlays the text.
-        Box(
-            Modifier.align(Alignment.TopStart).offset(x = (-26).dp, y = (-48).dp)
-                .size(152.dp).background(Color.White.copy(alpha = .065f), CircleShape)
+        Box(Modifier.size(8.dp).background(KunV3.Success, CircleShape))
+        Text(
+            "$headline 👋",
+            color = KunColors.Ink, fontWeight = FontWeight.ExtraBold,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
-        Box(
-            Modifier.align(Alignment.BottomStart).offset(x = 36.dp, y = 74.dp)
-                .size(180.dp).background(Color.White.copy(alpha = .04f), CircleShape)
-        )
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 23.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("لوحة الموظف • خدمة العملاء", color = Color.White.copy(alpha = .75f),
-                style = MaterialTheme.typography.labelMedium)
-            Text("$headline 👋", color = Color.White,
-                fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.headlineSmall)
-            Text("أهلاً بك في كن أونلاين • $period", color = Color.White.copy(alpha = .83f),
-                style = MaterialTheme.typography.bodySmall)
-        }
+        Text(period, color = KunColors.Ink3, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
 }
 

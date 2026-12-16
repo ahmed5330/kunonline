@@ -12,11 +12,13 @@ android {
         applicationId = "com.kunonline.callerid.stable"
         minSdk = 29
         targetSdk = 35
+        // v2.9.28: home reads /api/mobile/summary (6 metrics + recent orders), compact store
+        // row, one-line call-card actions with a single header price, sectioned settings.
         // v2.9.27: compact call card with price, order ref and previous-order count.
         // v2.9.26: server-paged orders screen (/api/orders/page), lighter 10s page sync,
         // single-pass seven-day trend and no duplicate full-state downloads on the orders tab.
-        versionCode = 158
-        versionName = "2.9.27"
+        versionCode = 159
+        versionName = "2.9.28"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
