@@ -346,25 +346,47 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         }
     }
 
-    suspend fun performBoardRefresh(keepOrderId: String? = selectedOrder?.id, quiet: Boolean = false) {
+    suspend fun performBoardRefresh(
+        keepOrderId: String? = selectedOrder?.id,
+        quiet: Boolean = false,
+        offset: Int = 0
+    ) {
         val requestedStore = storeFilter
         val requestedState = stateFilter
         val requestKey = "$requestedStore|$requestedState"
         if (loading && activeBoardKey == requestKey) return
         activeBoardKey = requestKey
         loading = true
+        // A refresh keeps whatever the agent already paged in; "load more" adds one page.
+        val pageSize = if (offset == 0)
+            (board?.orders?.size ?: 0).coerceIn(KunCustomerServiceApi.CARD_PAGE_SIZE, 200)
+        else KunCustomerServiceApi.CARD_PAGE_SIZE
         val result = try {
-            withContext(Dispatchers.IO) { KunCustomerServiceApi.fetchBoard(context, requestedStore, requestedState) }
+            withContext(Dispatchers.IO) {
+                KunCustomerServiceApi.fetchBoard(
+                    context, requestedStore, requestedState, offset = offset, limit = pageSize
+                )
+            }
         } finally {
             if (activeBoardKey == requestKey) loading = false
         }
         // A late response from another store/status must never overwrite the selected tab.
         if (activeBoardKey != requestKey || storeFilter != requestedStore || stateFilter != requestedState) return
         if (!quiet || !result.ok) message = result.message
-        if (result.ok) {
+        if (!result.ok) return
+        val current = board
+        if (offset == 0 || current == null) {
             board = result
-            selectedOrder = keepOrderId?.let { id -> result.orders.find { it.id == id } }
+        } else {
+            val known = current.orders.mapTo(HashSet()) { it.id }
+            board = current.copy(
+                orders = current.orders + result.orders.filter { it.id !in known },
+                total = result.total,
+                hasMore = result.hasMore,
+                offset = result.offset
+            )
         }
+        selectedOrder = keepOrderId?.let { id -> board?.orders?.find { it.id == id } }
     }
 
     fun refreshBoard(keepOrderId: String? = selectedOrder?.id) {
@@ -479,7 +501,8 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
             }
         }
         Text(
-            "خدمة العملاء · ${v23CustomerServiceStates().firstOrNull { it.first == stateFilter }?.second ?: "الطلبات"} · ${filtered.size} طلب" +
+            "خدمة العملاء · ${v23CustomerServiceStates().firstOrNull { it.first == stateFilter }?.second ?: "الطلبات"} · " +
+                "معروض ${filtered.size} من ${board?.total ?: filtered.size} طلب" +
                 if (stateFilter != "all" || storeFilter.isNotBlank()) " · الفلاتر مفعلة" else "",
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
@@ -498,9 +521,9 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                 TextButton(onClick = { refreshBoard() }) { Text("إعادة المحاولة") }
             }
         }
-        if (loading && board != null) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
+        // No standing loading bar: with a cached board on screen the list is already usable, and
+        // a progress line that never goes away reads as a screen stuck loading. The only spinner
+        // left is the one below, and it appears solely when there is nothing to show yet.
         if (liveNotice.isNotBlank()) {
             Surface(
                 color = KunColors.PineSoft,
@@ -568,6 +591,24 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                             }
                         }
                     )
+                }
+                if (board?.hasMore == true) {
+                    item {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    performBoardRefresh(keepOrderId = selectedOrder?.id, offset = allOrders.size)
+                                }
+                            },
+                            enabled = !loading,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (loading) "جاري التحميل…"
+                                else "تحميل المزيد (${allOrders.size} من ${board?.total ?: allOrders.size})"
+                            )
+                        }
+                    }
                 }
             }
         }

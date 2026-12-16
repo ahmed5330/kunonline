@@ -142,7 +142,7 @@ async function attachOrderProductLines(env,clientId,orders){
   return orders;
 }
 
-async function board(env,me,clientId,storeId,dateRange={key:'all',from:'',to:''},requestedState=''){
+async function board(env,me,clientId,storeId,dateRange={key:'all',from:'',to:''},requestedState='',url=null){
   // Operational board is intentionally multi-store: a support agent may work
   // in several assigned stores without selecting one before seeing orders.
   const access=await listMyStores(env,me,clientId),stores=access.stores||[],ids=stores.map(x=>String(x.id)),selected=clean(storeId);
@@ -170,14 +170,41 @@ async function board(env,me,clientId,storeId,dateRange={key:'all',from:'',to:''}
   if(selected){where.push('store_id=?');binds.push(selected);}
   else if(!access.allStores){where.push(`store_id IN (${ids.map(()=>'?').join(',')})`);binds.push(...ids);}
   if(dateRange.from&&dateRange.to){where.push(`${dateExpr} BETWEEN ? AND ?`);binds.push(dateRange.from,dateRange.to);}
-  const {results=[]}=await env.DB.prepare(`SELECT ${ORDER_COLS} FROM orders WHERE ${where.join(' AND ')}
+  // Card paging is opt-in. Without view=cards the response stays exactly what the web
+  // dashboard and every existing caller already receives (every row, full history).
+  const view=clean(url?.searchParams.get('view'));
+  const cards=view==='cards';
+  const requestedLimit=Number(url?.searchParams.get('limit'));
+  const requestedOffset=Number(url?.searchParams.get('offset'));
+  const limit=cards?Math.min(200,Math.max(1,Number.isFinite(requestedLimit)&&requestedLimit>0?Math.floor(requestedLimit):40)):0;
+  const offset=Number.isFinite(requestedOffset)&&requestedOffset>0?Math.floor(requestedOffset):0;
+  const paged=limit>0;
+  const whereSql=where.join(' AND ');
+  const sql=`SELECT ${ORDER_COLS} FROM orders WHERE ${whereSql}
     ORDER BY CASE state WHEN 'confirmed' THEN 0 WHEN 'preparing' THEN 1 WHEN 'pending' THEN 2 WHEN 'no_answer' THEN 3 WHEN 'deferred' THEN 4 ELSE 5 END,
-    ${dateExpr} DESC,created_at DESC LIMIT 5000`).bind(...binds).all();
+    ${dateExpr} DESC,created_at DESC ${paged?'LIMIT ? OFFSET ?':'LIMIT 5000'}`;
+  const statement=paged?env.DB.prepare(sql).bind(...binds,limit,offset):env.DB.prepare(sql).bind(...binds);
+  const {results=[]}=await statement.all();
   const names=new Map(stores.map(x=>[String(x.id),x.name||'']));
-  const orders=results.map(row=>({...mapOrder(row),storeName:names.get(String(row.store_id||''))||'بدون متجر محدد',storeCode:stores.find(x=>String(x.id)===String(row.store_id||''))?.code||''}));
-  await attachOrderProductLines(env,clientId,orders);
-  await attachVisibleGroupOrderNotes(env,clientId,me,orders);
-  return {ok:true,clientId,role:me.role,allStores:access.allStores,stores,selectedStoreId:selected||null,today:cairoToday(),period:dateRange.key,periodFrom:dateRange.from||null,periodTo:dateRange.to||null,stages:BOARD_STATES.map(id=>({id,label:LABELS[id]})),stateLabels:LABELS,orders,truncated:results.length>=5000};
+  let orders=results.map(row=>({...mapOrder(row),storeName:names.get(String(row.store_id||''))||'بدون متجر محدد',storeCode:stores.find(x=>String(x.id)===String(row.store_id||''))?.code||''}));
+  if(!cards){
+    await attachOrderProductLines(env,clientId,orders);
+    await attachVisibleGroupOrderNotes(env,clientId,me,orders);
+  }else{
+    // A card keeps the counts, status and team group notes the list shows; the full history,
+    // contact log, internal notes and product lines stay in the per-order details call.
+    await attachVisibleGroupOrderNotes(env,clientId,me,orders);
+    orders=orders.map(order=>{
+      const {history,contactLog,internalNotes,productLines,...card}=order;
+      return card;
+    });
+  }
+  let total=0;
+  if(paged){
+    const countRow=await env.DB.prepare(`SELECT COUNT(*) AS n FROM orders WHERE ${whereSql}`).bind(...binds).first();
+    total=Number(countRow?.n||0);
+  }
+  return {ok:true,clientId,role:me.role,allStores:access.allStores,stores,selectedStoreId:selected||null,today:cairoToday(),period:dateRange.key,periodFrom:dateRange.from||null,periodTo:dateRange.to||null,stages:BOARD_STATES.map(id=>({id,label:LABELS[id]})),stateLabels:LABELS,orders,truncated:!paged&&results.length>=5000,...(paged?{view:'cards',limit,offset,total,hasMore:offset+orders.length<total}:{view:'full'})};
 }
 async function details(env,clientId,orderId){
   const r=await getOrder(env,clientId,orderId),o=mapOrder(r);
@@ -210,7 +237,7 @@ export async function handleProductionCustomerService({request,env,ctx,delegate}
     const me=await currentUser(delegate,request,env,ctx);
     const body=['POST','PATCH','PUT'].includes(method)?await request.clone().json().catch(()=>({})):{};
     const clientId=clientIdFor(me,url,body);
-    if(path==='/api/customer-service'&&method==='GET')return json(await board(env,me,clientId,url.searchParams.get('storeId'),boardDateRange(url),url.searchParams.get('state')||''));
+    if(path==='/api/customer-service'&&method==='GET')return json(await board(env,me,clientId,url.searchParams.get('storeId'),boardDateRange(url),url.searchParams.get('state')||'',url));
     if(path==='/api/catalog/products'&&method==='GET')return await catalog(delegate,request,env,ctx,clientId);
     let m=path.match(/^\/api\/orders\/([^/]+)\/details$/);
     if(m&&method==='GET'){

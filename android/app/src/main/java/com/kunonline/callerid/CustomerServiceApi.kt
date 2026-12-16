@@ -53,14 +53,18 @@ data class CsOrderUi(
     val paymentStatus: String = "unknown"
 )
 
-data class CustomerServiceBoardResult(    val ok: Boolean,
+data class CustomerServiceBoardResult(
+    val ok: Boolean,
     val message: String,
     val clientId: String = "",
     val role: String = "",
     val stores: List<CsStoreUi> = emptyList(),
     val selectedStoreId: String = "",
     val orders: List<CsOrderUi> = emptyList(),
-    val stateLabels: Map<String, String> = emptyMap()
+    val stateLabels: Map<String, String> = emptyMap(),
+    val total: Int = 0,
+    val hasMore: Boolean = false,
+    val offset: Int = 0
 )
 
 data class CustomerServiceJsonResult(    val ok: Boolean,
@@ -79,6 +83,8 @@ data class CustomerServiceEditorData(
 
 object KunCustomerServiceApi {
     private const val BASE_URL = "https://app.kun-online.com"
+    /** Orders per page on the customer-service board (card view). */
+    const val CARD_PAGE_SIZE = 40
     // Cursor for the lightweight new-order tail (separate from the notification cursor).
     private const val LIVE_PREFS = "kun_cs_live_orders"
     // Preserve the already parsed board while the authenticated sync cursor is unchanged.
@@ -158,7 +164,10 @@ object KunCustomerServiceApi {
             stores = stores,
             selectedStoreId = root.optString("selectedStoreId"),
             orders = orders,
-            stateLabels = labels
+            stateLabels = labels,
+            total = root.optInt("total", orders.size),
+            hasMore = root.optBoolean("hasMore", false),
+            offset = root.optInt("offset", 0)
         )
         return parsedBoard
     }
@@ -195,7 +204,13 @@ object KunCustomerServiceApi {
         }
     }
 
-    @Synchronized fun fetchBoard(context: Context, storeId: String = "", state: String = "pending"): CustomerServiceBoardResult {
+    @Synchronized fun fetchBoard(
+        context: Context,
+        storeId: String = "",
+        state: String = "pending",
+        offset: Int = 0,
+        limit: Int = CARD_PAGE_SIZE
+    ): CustomerServiceBoardResult {
         val cookie = cookie(context) ?: return CustomerServiceBoardResult(false, "سجّل الدخول أولاً")
         return runCatching {
             val clientId = resolveClientId(context, cookie)
@@ -207,6 +222,9 @@ object KunCustomerServiceApi {
                 append("/api/customer-service?clientId=${enc(clientId)}")
                 if (selected.isNotBlank()) append("&storeId=${enc(selected)}")
                 append("&state=${enc(state)}")
+                // Card view returns the fields the list draws plus its counters, paged: a
+                // 592-order queue used to arrive as one ~700 KB response before anything showed.
+                append("&view=cards&limit=$limit&offset=$offset")
             }
             val synced = MobileSyncClient.fetch(cookie, path)
             val response = HttpResult(synced.code, synced.body.toString())
@@ -223,7 +241,7 @@ object KunCustomerServiceApi {
             }
             val root = json(response)
             val parsedBoard = parseBoardRoot(root, clientId)
-            if (synced.changed && parsedBoard.clientId == clientId) {
+            if (synced.changed && parsedBoard.clientId == clientId && offset == 0) {
                 MobileBoardSnapshotCache.save(context, cookie, clientId, selected, state, root)
             }
             boardCacheKey = key
