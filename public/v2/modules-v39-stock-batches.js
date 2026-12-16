@@ -22,10 +22,18 @@
     const b=document.createElement('button');b.type='button';b.className='btn soft';b.textContent=type==='order'?'حذف':'حذف المنتج';b.dataset[`v39${type[0].toUpperCase()+type.slice(1)}Delete`]=String(id);danger(b);cell.appendChild(b);
   }
   async function injectDestructiveActions(){
-    if(!await canManage())return;
-    document.querySelectorAll('#root [data-order-v27],#root [data-order]').forEach(open=>{const id=open.dataset.orderV27||open.dataset.order;appendDelete(open.parentElement,id,'order');});
-    if(typeof view!=='undefined'&&view==='products')document.querySelectorAll('#root button[data-product]').forEach(open=>appendDelete(open.parentElement,open.dataset.product,'product'));
-    if(typeof view!=='undefined'&&view==='inventory'&&typeof state!=='undefined'&&Array.isArray(state?.products)){
+    // Order delete is staff-only and needs the `orders_delete` permission, exactly like
+    // the API (src/index.js: isStaff(user) && can(user,'orders_delete')). Product delete
+    // stays on the old rule because the API lets a client account delete its own products.
+    const account=await me();
+    const role=account?.role;
+    const perms=Array.isArray(account?.perms)?account.perms:[];
+    const canOrdersDelete=!!role&&role!=='client'&&perms.includes('orders_delete');
+    const canProductsDelete=['admin','client','ops'].includes(role);
+    if(!canOrdersDelete&&!canProductsDelete)return;
+    if(canOrdersDelete)document.querySelectorAll('#root [data-order-v27],#root [data-order]').forEach(open=>{const id=open.dataset.orderV27||open.dataset.order;appendDelete(open.parentElement,id,'order');});
+    if(canProductsDelete&&typeof view!=='undefined'&&view==='products')document.querySelectorAll('#root button[data-product]').forEach(open=>appendDelete(open.parentElement,open.dataset.product,'product'));
+    if(canProductsDelete&&typeof view!=='undefined'&&view==='inventory'&&typeof state!=='undefined'&&Array.isArray(state?.products)){
       const rows=document.querySelectorAll('#root .grid.split .card.table-wrap table tbody > tr');rows.forEach((row,i)=>{const p=state.products[i],cell=row.cells?.[0];if(p&&cell)appendDelete(cell,p.id,'product');});
     }
   }
