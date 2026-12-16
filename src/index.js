@@ -1193,8 +1193,13 @@ async function handleApi(request, env, url, path) {
       const masked = maskClientSecrets(state);
       return json({ ...masked, orders: await listOrders(env), products: await listProducts(env), roles: ROLES });
     }
-    const scoped = await scopeForClient(env, state, await listOrders(env, me.clientId, activeStoreId), me.clientId);
+    // slim=1 keeps the payload small for screens that already read orders from
+    // /api/orders/page: it skips the orders/customers queries entirely. Omitting the
+    // flag keeps the old response byte-for-byte, so older clients are unaffected.
+    const slim = new URL(request.url).searchParams.get('slim') === '1';
+    const scoped = await scopeForClient(env, state, slim ? [] : await listOrders(env, me.clientId, activeStoreId), me.clientId);
     if (scoped) scoped.products = await listProducts(env, me.clientId, activeStoreId);
+    if (scoped && slim) { scoped.orders = []; scoped.customers = []; scoped.slim = true; }
     return scoped ? json(scoped) : json({ error: 'الحساب مش موجود' }, 404);
   }
 
