@@ -49,12 +49,20 @@ const win={fetch:async()=>json({orders:[{id:'today',date:today},{id:'old',date:'
 const context={window:win,fetch:win.fetch,document:doc,localStorage:{getItem:()=>null},MutationObserver:class{observe(){}},Request,Response,URL,Intl,Date,Map,Set,Promise,console,setTimeout:()=>0,clearTimeout(){},location:{href:'https://test/'}};
 vm.runInNewContext(await readFile(new URL('../public/v2/modules-v109-operational-date-contact.js',import.meta.url),'utf8'),context);
 active='orders';await win.KunOperationalDateContactV109.apply('orders');
+// orders now opens on «كل الفترات» by default (round 3), so nothing is hidden until a period is chosen
+assert.equal(rows[0].classList.contains('kun-op-date-hidden'),false);assert.equal(rows[1].classList.contains('kun-op-date-hidden'),false);
+// an explicit 'today' choice still filters old orders out
+context.localStorage={getItem:()=>JSON.stringify({period:'today',explicitChoice:true}),setItem(){}};
+await win.KunOperationalDateContactV109.apply('orders');
 assert.equal(rows[0].classList.contains('kun-op-date-hidden'),false);assert.equal(rows[1].classList.contains('kun-op-date-hidden'),true);assert.match(counter.textContent,/^1 أوردر/);
 const writes=rows.map(row=>row.classList.writes||0);await win.KunOperationalDateContactV109.apply('orders');assert.deepEqual(rows.map(row=>row.classList.writes||0),writes,'Repeated date filter must not rewrite unchanged DOM classes');
 const appSource=await readFile(new URL('../public/v2/app-v3.js',import.meta.url),'utf8');
 const appContext=vm.createContext({window:{},document:{getElementById:()=>({value:''})},Intl,console});
 vm.runInContext(appSource.slice(0,appSource.lastIndexOf('\ndocument.querySelectorAll')),appContext);
 vm.runInContext("state.orders=[{id:'a',source:'web',paymentMethod:'cash',shippingCompany:'J&T'},{id:'b',source:'chat',paymentMethod:'card'},{id:'c',source:'web'}];",appContext);
+assert.equal(vm.runInContext("status",appContext),'needs_action','Orders must open on the needs-action queue by default');
+assert.equal(vm.runInContext("NEEDS_ACTION_STATES.slice().sort().join(',')",appContext),'no_answer,pending','Needs-action queue is new + no answer only');
+vm.runInContext("status='all'",appContext);
 assert.equal(vm.runInContext("orderFilters.source='web';filteredOrders().map(o=>o.id).join(',')",appContext),'a,c');
 assert.equal(vm.runInContext("orderFilters.payment='__unknown__';filteredOrders().map(o=>o.id).join(',')",appContext),'c');
 assert.equal(vm.runInContext("orderFilters.payment='cash';orderFilters.carrier='J&T';filteredOrders().map(o=>o.id).join(',')",appContext),'a');
