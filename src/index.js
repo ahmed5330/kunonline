@@ -175,6 +175,19 @@ async function readSession(request, secret, env) {
   return { ...p, tokenHash };
 }
 
+/* تجديد هادئ للجلسة: المستخدم النشط اللي بيفتح التطبيق أو الداشبورد بياخد
+   كوكي جديدة قبل ما تنتهي بـ٣ أيام، فالمراقبة في الخلفية ما بتموتش كل أسبوع.
+   اللي مش نشط ما بياخدش حاجة — مدة الجلسة زي ما هي بالحرف. */
+const SESSION_RENEW_WINDOW = 60 * 60 * 24 * 3;
+
+async function renewalCookie(session, secret) {
+  const left = session.exp - Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(left) || left <= 0 || left > SESSION_RENEW_WINDOW) return null;
+  const { tokenHash, exp, jti, ...payload } = session;
+  const token = await makeSession(payload, secret);
+  return `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${WEEK}`;
+}
+
 /* ---------- تشفير توكنز التكامل (Meta / EasyOrders / كلمة سر الإيميل) ----------
    AES-GCM بمفتاح مشتق من TOKEN_ENC_KEY. القيم دي بتتخزّن مشفّرة في state
    وبترجع نص عادي بس جوه الـ Worker وقت الاستخدام — أبداً للمتصفح */
@@ -1152,7 +1165,10 @@ async function handleApi(request, env, url, path) {
     role: user.role, clientId: user.client_id, email: user.email,
     name: user.name || '', uid: user.id, perms: permsOf(user.role)
   };
-  if (path === '/api/me') return json(me);
+  if (path === '/api/me') {
+    const renewed = await renewalCookie(session, secret);
+    return renewed ? json(me, 200, { 'Set-Cookie': renewed }) : json(me);
+  }
   const activeStoreId = url.searchParams.get('storeId') || request.headers.get('X-Kun-Store-Id') || null;
 
   /* A staff default client is not itself an authorization boundary.
