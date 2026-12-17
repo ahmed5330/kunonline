@@ -1,5 +1,5 @@
 /* Production Android update feed for Kun Online. No database access or mutation. */
-const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+const json=(data,status=200,extraHeaders={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...extraHeaders}});
 
 const RELEASE_MANIFEST_URL='https://github.com/ahmed5330/kunonline/releases/download/android-latest/Kun-Online-Mobile-latest.json';
 const RELEASE_DOWNLOAD_ROOT='https://github.com/ahmed5330/kunonline/releases/download/android-latest';
@@ -12,8 +12,13 @@ const FALLBACK_RELEASE={
 };
 const MIN_SUPPORTED_VERSION_CODE=106;
 const RELEASE_CACHE_MS=300_000;
+/* How long a failed manifest read may serve the last release we did resolve. The bridge release
+   below is six months old: advertising it because GitHub hiccuped reads like a rollback. */
+const LAST_GOOD_RETRY_MS=30_000;
 let cachedRelease=null;
 let cachedReleaseUntil=0;
+let lastGoodRelease=null;
+let cachedSource='manifest';
 
 function normalizeDigest(value){
   const digest=String(value||'').trim().replace(/^sha256:/i,'').toLowerCase();
@@ -34,31 +39,52 @@ function normalizeRelease(value){
   return {versionCode,versionName,downloadUrl:canonicalUrl,sha256};
 }
 
-async function resolveRelease(){
-  if(cachedRelease&&Date.now()<cachedReleaseUntil)return cachedRelease;
-  try{
-    const response=await fetch(RELEASE_MANIFEST_URL,{
-      redirect:'follow',
-      headers:{
-        'Accept':'application/json, text/plain;q=0.9, */*;q=0.8',
-        'Cache-Control':'no-cache',
-        'User-Agent':'Kun-Online-Android-Release-Resolver/2.0'
-      }
-    });
-    if(response.ok){
-      const release=normalizeRelease(await response.json());
+async function readManifest(bust){
+  const response=await fetch(RELEASE_MANIFEST_URL+(bust?`?t=${Date.now()}`:''),{
+    redirect:'follow',
+    headers:{
+      'Accept':'application/json, text/plain;q=0.9, */*;q=0.8',
+      'Cache-Control':'no-cache',
+      'User-Agent':'Kun-Online-Android-Release-Resolver/2.0'
+    }
+  });
+  if(!response.ok)return null;
+  return normalizeRelease(await response.json());
+}
+
+async function resolveReleaseWithSource(){
+  if(cachedRelease&&Date.now()<cachedReleaseUntil)return {release:cachedRelease,source:cachedSource};
+  for(const bust of [false,true]){
+    try{
+      const release=await readManifest(bust);
       if(release){
         cachedRelease=release;
+        cachedSource='manifest';
         cachedReleaseUntil=Date.now()+RELEASE_CACHE_MS;
-        return release;
+        lastGoodRelease=release;
+        return {release,source:'manifest'};
       }
+    }catch(_error){
+      // Try again once with a cache-buster before deciding the manifest is really unavailable.
     }
-  }catch(_error){
-    // A known-good bridge release keeps the app installable if release metadata is temporarily unavailable.
+  }
+  // The manifest is unreachable right now. Keep advertising the release we last resolved instead
+  // of dropping back to the bridge build; the app ignores anything not newer than itself, but a
+  // stale version with an empty digest still reads like a rollback to anyone looking at the feed.
+  if(lastGoodRelease){
+    cachedRelease=lastGoodRelease;
+    cachedSource='last-good';
+    cachedReleaseUntil=Date.now()+LAST_GOOD_RETRY_MS;
+    return {release:lastGoodRelease,source:'last-good'};
   }
   cachedRelease=FALLBACK_RELEASE;
-  cachedReleaseUntil=Date.now()+30_000;
-  return cachedRelease;
+  cachedSource='fallback';
+  cachedReleaseUntil=Date.now()+LAST_GOOD_RETRY_MS;
+  return {release:FALLBACK_RELEASE,source:'fallback'};
+}
+
+async function resolveRelease(){
+  return (await resolveReleaseWithSource()).release;
 }
 
 function pinnedRelease(versionCodeValue,versionNameValue){
@@ -119,8 +145,13 @@ export async function handleMobileAppUpdate(request){
   if(url.pathname!=='/api/mobile/app-update'&&url.pathname!=='/api/mobile/app-update/apk'&&url.pathname!=='/download/android')return null;
 
   if(url.pathname==='/api/mobile/app-update'){
-    const release=await resolveRelease();
-    return json({ok:true,...updateMetadata(release)});
+    const {release,source}=await resolveReleaseWithSource();
+    // Say where the answer came from, so a stale-looking feed can be diagnosed from the response.
+    return json(
+      {ok:true,...updateMetadata(release),stale:source!=='manifest'},
+      200,
+      {'X-Kun-Feed-Source':source}
+    );
   }
 
   const requestedCode=url.searchParams.get('versionCode');
