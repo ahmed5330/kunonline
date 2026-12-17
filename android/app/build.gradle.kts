@@ -23,8 +23,8 @@ android {
         // v2.9.27: compact call card with price, order ref and previous-order count.
         // v2.9.26: server-paged orders screen (/api/orders/page), lighter 10s page sync,
         // single-pass seven-day trend and no duplicate full-state downloads on the orders tab.
-        versionCode = 163
-        versionName = "2.9.32"
+        versionCode = 164
+        versionName = "2.9.33"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

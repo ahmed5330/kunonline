@@ -132,12 +132,19 @@ class OrderAlertService : Service() {
     private fun startLoop() {
         if (loop?.isActive == true) return
         loop = scope.launch {
+            var cycles = 0
             while (isActive) {
                 if (!KunApi.hasSession(applicationContext)) {
                     OrderAlerts.setEnabled(applicationContext, false)
                     stopSelf()
                     return@launch
                 }
+                // Once a minute, and before the feed poll so a slow board call cannot starve it:
+                // keep the saved customer-service queue current while the app is closed.
+                if (cycles % BOARD_REFRESH_CYCLES == 0) {
+                    runCatching { KunCustomerServiceApi.refreshCacheInBackground(applicationContext) }
+                }
+                cycles++
                 val result = runCatching { OrderNotifications.pollDetailed(applicationContext) }
                     .getOrElse {
                         OrderNotifications.PollResult(
@@ -303,6 +310,9 @@ class OrderAlertService : Service() {
 
     companion object {
         internal const val POLL_INTERVAL_MS = 20_000L
+        // One board refresh every three feed polls (~a minute). The board page is ~36 KB and the
+        // server needs ~1.3 s for it, so polling it at the feed's cadence would be wasteful.
+        private const val BOARD_REFRESH_CYCLES = 3
         private const val CHANNEL_ID = "kun_order_alert_service"
         private const val NOTIFICATION_ID = 41207
         private const val ACTION_STOP = "com.kunonline.callerid.STOP_ORDER_ALERTS"

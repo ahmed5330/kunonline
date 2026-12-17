@@ -1844,6 +1844,37 @@ private fun V25Settings(
                 })
             )
         }
+        V25SettingSection("خدمة العملاء") {
+            val cs = CsBoardMetrics.snapshot(context)
+            V25SettingRow(
+                Icons.Outlined.Storage, "البيانات المحفوظة على الجهاز",
+                when {
+                    cs.openAt <= 0L -> "لسه محصلش فتح — أول فتح هيقيس"
+                    else -> buildString {
+                        append("فتح من الكاش في ${cs.openMs} مللي • ${cs.openRows} طلب • ")
+                        append("${cs.openBytes / 1024} كيلو")
+                        append(" • عمرها ${v25RelativeSync(cs.openAt - cs.openAgeMs)}")
+                    }
+                }
+            )
+            V25SettingDivider()
+            V25SettingRow(
+                Icons.Outlined.Sync, "تحديث الشاشة من السيرفر",
+                if (cs.netAt <= 0L) "لسه محصلش — افتح خدمة العملاء مرة"
+                else "${cs.netMs} مللي • ${cs.netRows} طلب • ${v25RelativeSync(cs.netAt)}"
+            )
+            V25SettingDivider()
+            V25SettingRow(
+                Icons.Outlined.CloudSync, "تحديث في الخلفية والتطبيق مقفول",
+                if (cs.backgroundAt <= 0L) "لسه محصلش — شغّل المراقبة"
+                else buildString {
+                    append(if (cs.backgroundOk) "نجح" else "فشل")
+                    append(" ${v25RelativeSync(cs.backgroundAt)}")
+                    if (cs.backgroundMs >= 0) append(" • ${cs.backgroundMs} مللي")
+                    append(" • ${cs.backgroundCount} مرة")
+                }
+            )
+        }
         V25SettingSection("Caller ID") {
             V25SettingRow(
                 Icons.Outlined.ContactPhone, "دور Caller ID",

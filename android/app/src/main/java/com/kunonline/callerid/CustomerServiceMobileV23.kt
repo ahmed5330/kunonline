@@ -317,7 +317,14 @@ private fun V23Breakdown(title: String, rows: List<Pair<String, Int>>) {
 fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var board by remember { mutableStateOf<CustomerServiceBoardResult?>(KunCustomerServiceApi.cachedBoard(context)) }
+    // Cache-first: the saved board is read synchronously, so the queue is on screen in the first
+    // frame instead of after a network round trip. The refresh below replaces it quietly.
+    var board by remember {
+        mutableStateOf(
+            KunCustomerServiceApi.cachedBoard(context)
+                ?: KunCustomerServiceApi.cachedBoardFromDisk(context)
+        )
+    }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -361,6 +368,7 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         val pageSize = if (offset == 0)
             (board?.orders?.size ?: 0).coerceIn(KunCustomerServiceApi.CARD_PAGE_SIZE, 200)
         else KunCustomerServiceApi.CARD_PAGE_SIZE
+        val netStarted = System.currentTimeMillis()
         val result = try {
             withContext(Dispatchers.IO) {
                 KunCustomerServiceApi.fetchBoard(
@@ -374,6 +382,11 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         if (activeBoardKey != requestKey || storeFilter != requestedStore || stateFilter != requestedState) return
         if (!quiet || !result.ok) message = result.message
         if (!result.ok) return
+        if (offset == 0) {
+            CsBoardMetrics.recordNetwork(
+                context, System.currentTimeMillis() - netStarted, result.orders.size
+            )
+        }
         val current = board
         if (offset == 0 || current == null) {
             board = result

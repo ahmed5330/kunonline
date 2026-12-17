@@ -174,15 +174,23 @@ object KunCustomerServiceApi {
 
     /** Offline snapshot becomes readable only after the selected store is verified for this session. */
     fun cachedBoardFromDisk(context: Context, storeId: String = "", state: String = "pending"): CustomerServiceBoardResult? {
+        val started = System.currentTimeMillis()
         val session = cookie(context) ?: return null
         val verified = KunApi.cachedStoreOptions(context) ?: return null
         val client = verified.current.clientId
         if (client.isBlank()) return null
         val selected = if (storeId.isNotBlank()) storeId else verified.current.storeId
         if (selected.isNotBlank() && verified.stores.none { it.clientId == client && it.storeId == selected }) return null
-        val root = MobileBoardSnapshotCache.load(context, session, client, selected, state) ?: return null
+        val saved = MobileBoardSnapshotCache.loadWithMeta(context, session, client, selected, state) ?: return null
         if (cookie(context) != session) return null
-        return parseBoardRoot(root, client).takeIf { it.ok && it.clientId == client }
+        val parsed = parseBoardRoot(saved.first, client).takeIf { it.ok && it.clientId == client } ?: return null
+        val readMs = System.currentTimeMillis() - started
+        CsBoardMetrics.recordOpen(
+            context, readMs,
+            (System.currentTimeMillis() - saved.second).coerceAtLeast(0L),
+            parsed.orders.size, saved.third
+        )
+        return parsed
     }
 
     fun cachedBoard(context: Context, storeId: String = "", state: String = "pending"): CustomerServiceBoardResult? {
@@ -241,7 +249,9 @@ object KunCustomerServiceApi {
             }
             val root = json(response)
             val parsedBoard = parseBoardRoot(root, clientId)
-            if (synced.changed && parsedBoard.clientId == clientId && offset == 0) {
+            if (synced.changed && parsedBoard.clientId == clientId) {
+                // Every page is kept, not just the first one: the queue the agent paged through is
+                // what has to still be there the next time the app opens.
                 MobileBoardSnapshotCache.save(context, cookie, clientId, selected, state, root)
             }
             boardCacheKey = key
@@ -249,6 +259,51 @@ object KunCustomerServiceApi {
             boardCache = parsedBoard
             parsedBoard
         }.getOrElse { CustomerServiceBoardResult(false, "تعذر الاتصال بخدمة العملاء") }
+    }
+
+    /**
+     * Refresh the saved board while the app is closed.
+     *
+     * The new-order feed keeps the notification honest, but the customer-service queue itself is a
+     * different endpoint. Reading its first page once a minute from the monitor service means the
+     * agent opens the app to a queue that is already current instead of a day-old snapshot.
+     */
+    @Synchronized fun refreshCacheInBackground(context: Context): Boolean {
+        val started = System.currentTimeMillis()
+        val cookie = cookie(context) ?: return false
+        val verified = KunApi.cachedStoreOptions(context) ?: return false
+        val client = verified.current.clientId
+        if (client.isBlank()) return false
+        val selected = verified.current.storeId
+        val state = "pending"
+        val path = buildString {
+            append("/api/customer-service?clientId=${enc(client)}")
+            if (selected.isNotBlank()) append("&storeId=${enc(selected)}")
+            append("&state=${enc(state)}&view=cards&limit=${CARD_PAGE_SIZE}&offset=0")
+        }
+        val synced = runCatching { MobileSyncClient.fetch(cookie, path) }.getOrNull()
+            ?: run {
+                CsBoardMetrics.recordBackground(context, false, System.currentTimeMillis() - started)
+                return false
+            }
+        if (synced.code !in 200..299) {
+            if (synced.code == 401 || synced.code == 403) MobileBoardSnapshotCache.clear(context)
+            CsBoardMetrics.recordBackground(context, false, System.currentTimeMillis() - started)
+            return false
+        }
+        if (!synced.changed) {
+            // Nothing moved on the server: the saved copy is still the current one.
+            CsBoardMetrics.recordBackground(context, true, System.currentTimeMillis() - started)
+            return true
+        }
+        val root = runCatching { JSONObject(synced.body.toString()) }.getOrNull()
+        if (root == null || !root.optBoolean("ok", true)) {
+            CsBoardMetrics.recordBackground(context, false, System.currentTimeMillis() - started)
+            return false
+        }
+        val saved = MobileBoardSnapshotCache.save(context, cookie, client, selected, state, root)
+        CsBoardMetrics.recordBackground(context, saved, System.currentTimeMillis() - started)
+        return saved
     }
 
     /**
