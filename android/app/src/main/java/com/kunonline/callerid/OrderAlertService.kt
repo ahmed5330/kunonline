@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,9 @@ object OrderAlerts {
     private const val KEY_ENABLED = "background_enabled"
     private const val KEY_LAST_AT = "last_poll_at"
     private const val KEY_LAST_OK = "last_poll_ok"
+    private const val KEY_LAST_OUTCOME = "last_poll_outcome"
+    private const val KEY_LAST_CODE = "last_poll_code"
+    private const val KEY_LAST_MESSAGE = "last_poll_message"
     private const val KEY_STOPPED_AT = "stopped_at"
 
     private fun prefs(context: Context) =
@@ -42,11 +46,29 @@ object OrderAlerts {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    internal fun recordPoll(context: Context, ok: Boolean) {
+    internal fun recordPoll(
+        context: Context,
+        ok: Boolean,
+        outcome: String = "",
+        code: Int = 0,
+        message: String = ""
+    ) {
         prefs(context).edit()
             .putLong(KEY_LAST_AT, System.currentTimeMillis())
             .putBoolean(KEY_LAST_OK, ok)
+            .putString(KEY_LAST_OUTCOME, outcome)
+            .putInt(KEY_LAST_CODE, code)
+            .putString(KEY_LAST_MESSAGE, message)
             .apply()
+    }
+
+    /** Why the last background check failed, so the app can show the real reason. */
+    internal fun lastFailure(context: Context): Triple<String, Int, String>? {
+        val store = prefs(context)
+        if (store.getBoolean(KEY_LAST_OK, false)) return null
+        val outcome = store.getString(KEY_LAST_OUTCOME, "").orEmpty()
+        if (outcome.isBlank()) return null
+        return Triple(outcome, store.getInt(KEY_LAST_CODE, 0), store.getString(KEY_LAST_MESSAGE, "").orEmpty())
     }
 
     /** Epoch millis of the last background check and whether it reached the server. */
@@ -95,7 +117,7 @@ class OrderAlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
     private var lastNotifiedAt = 0L
-    private var lastNotifiedOk = true
+    private var lastNotifiedReason = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -104,6 +126,11 @@ class OrderAlertService : Service() {
         OrderAlerts.clearStoppedBySystem(this)
         createChannel()
         startForegroundCompat(buildNotification(lastPollText()))
+        startLoop()
+    }
+
+    private fun startLoop() {
+        if (loop?.isActive == true) return
         loop = scope.launch {
             while (isActive) {
                 if (!KunApi.hasSession(applicationContext)) {
@@ -111,17 +138,43 @@ class OrderAlertService : Service() {
                     stopSelf()
                     return@launch
                 }
-                val ok = runCatching { OrderNotifications.poll(applicationContext) }.getOrDefault(false)
-                OrderAlerts.recordPoll(applicationContext, ok)
-                // The monitor line is refreshed at most every five minutes: rewriting it on every
-                // poll would keep buzzing the notification shade for no reason.
-                val now = System.currentTimeMillis()
-                if (ok != lastNotifiedOk || now - lastNotifiedAt > 5 * 60_000L) {
-                    lastNotifiedAt = now
-                    lastNotifiedOk = ok
-                    notifyForeground(buildNotification(lastPollText()))
+                val result = runCatching { OrderNotifications.pollDetailed(applicationContext) }
+                    .getOrElse {
+                        OrderNotifications.PollResult(
+                            false, OrderNotifications.PollOutcome.NETWORK, 0, it.javaClass.simpleName
+                        )
+                    }
+                OrderAlerts.recordPoll(
+                    applicationContext, result.ok, result.outcome.name, result.code, result.message
+                )
+                if (!result.ok) {
+                    Log.w(
+                        "KunOrderAlerts",
+                        "poll failed: ${result.outcome} code=${result.code} ${result.message}"
+                    )
                 }
-                delay(POLL_INTERVAL_MS)
+                // Refresh the monitor line whenever the reason changes, and at least every five
+                // minutes; rewriting it on every poll would keep buzzing the notification shade.
+                val now = System.currentTimeMillis()
+                val reason = if (result.ok) "OK" else "${result.outcome}:${result.code}"
+                if (reason != lastNotifiedReason || now - lastNotifiedAt > 5 * 60_000L) {
+                    lastNotifiedAt = now
+                    lastNotifiedReason = reason
+                    notifyForeground(buildNotification(lastPollText(result)))
+                }
+                if (result.outcome == OrderNotifications.PollOutcome.AUTH ||
+                    result.outcome == OrderNotifications.PollOutcome.NO_SESSION
+                ) {
+                    // No point hammering the server with a dead session. The notification keeps the
+                    // real reason; opening the app starts the service again and resumes polling.
+                    return@launch
+                }
+                // While the device is idle every call fails anyway: back off instead of burning
+                // battery and hitting the server every eight seconds for nothing.
+                delay(
+                    if (result.outcome == OrderNotifications.PollOutcome.DEVICE_IDLE) 60_000L
+                    else POLL_INTERVAL_MS
+                )
             }
         }
     }
@@ -137,6 +190,7 @@ class OrderAlertService : Service() {
             return START_NOT_STICKY
         }
         startForegroundCompat(buildNotification(lastPollText()))
+        startLoop()
         return START_STICKY
     }
 
@@ -157,11 +211,38 @@ class OrderAlertService : Service() {
         stopSelf()
     }
 
-    private fun lastPollText(): String {
-        val (at, ok) = OrderAlerts.lastPoll(this)
+    private fun lastPollText(result: OrderNotifications.PollResult? = null): String {
+        val (at, _) = OrderAlerts.lastPoll(this)
+        val time = if (at > 0L) SimpleDateFormat("HH:mm", Locale.US).format(Date(at)) else ""
+        if (result != null && !result.ok) return describe(result, time)
+        if (result == null) {
+            val failure = OrderAlerts.lastFailure(this)
+            if (failure != null) {
+                val outcome = runCatching {
+                    OrderNotifications.PollOutcome.valueOf(failure.first)
+                }.getOrNull() ?: OrderNotifications.PollOutcome.SERVER
+                return describe(
+                    OrderNotifications.PollResult(false, outcome, failure.second, failure.third), time
+                )
+            }
+        }
         if (at <= 0L) return "جاري أول فحص للطلبات…"
-        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(at))
-        return if (ok) "آخر فحص $time — الطلبات بتوصل بالصوت" else "آخر فحص $time — تعذر الاتصال، بيتم إعادة المحاولة"
+        return "آخر فحص $time — الطلبات بتوصل بالصوت"
+    }
+
+    /** The real reason, not a generic "connection failed". */
+    private fun describe(result: OrderNotifications.PollResult, time: String): String {
+        val prefix = if (time.isBlank()) "" else "آخر فحص $time — "
+        return prefix + when (result.outcome) {
+            OrderNotifications.PollOutcome.NO_SESSION -> "مفيش جلسة — افتح التطبيق وسجّل الدخول"
+            OrderNotifications.PollOutcome.AUTH -> "الجلسة انتهت — افتح التطبيق وسجّل الدخول"
+            OrderNotifications.PollOutcome.NETWORK -> "مفيش اتصال بالإنترنت — هيعيد المحاولة"
+            OrderNotifications.PollOutcome.DEVICE_IDLE -> "الجهاز في وضع الخمول — الفحص هيرجع لما تفتح الشاشة"
+            OrderNotifications.PollOutcome.SERVER ->
+                "السيرفر رد بخطأ ${result.code}" + if (result.message.isBlank()) " — هيعيد المحاولة" else " (${result.message.take(40)})"
+            OrderNotifications.PollOutcome.CURSOR_RESET -> "تم إصلاح مؤشر التنبيهات — الطلبات هتوصل من دلوقتي"
+            OrderNotifications.PollOutcome.OK -> "الطلبات بتوصل بالصوت"
+        }
     }
 
     private fun createChannel() {

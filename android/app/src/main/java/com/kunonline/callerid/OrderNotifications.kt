@@ -11,6 +11,7 @@ import android.content.Intent
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
@@ -175,9 +176,17 @@ object OrderNotifications {
         context.getSystemService(NotificationManager::class.java)?.notify(identifier, notification)
     }
 
+    /** Why a poll failed, so the background monitor can tell the user the real reason. */
+    internal enum class PollOutcome { OK, NO_SESSION, AUTH, NETWORK, DEVICE_IDLE, SERVER, CURSOR_RESET }
+
+    internal data class PollResult(val ok: Boolean, val outcome: PollOutcome, val code: Int = 0, val message: String = "")
+
     /** Run from either a foreground coroutine (on IO) or existing 15-minute background job. */
-    @Synchronized fun poll(context: Context): Boolean {
-        val cookie = KunApi.sessionCookie(context) ?: return false
+    @Synchronized fun poll(context: Context): Boolean = pollDetailed(context).ok
+
+    @Synchronized internal fun pollDetailed(context: Context, retryAfterReset: Boolean = true): PollResult {
+        val cookie = KunApi.sessionCookie(context)
+            ?: return PollResult(false, PollOutcome.NO_SESSION, message = "مفيش جلسة على الجهاز")
         val session = sha(cookie).take(20)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var after = prefs.getString("after_$session", null)
@@ -195,15 +204,52 @@ object OrderNotifications {
                     setRequestProperty("X-Kun-Mobile", "native-android/${BuildConfig.VERSION_NAME}")
                 }
                 try {
-                    if (connection.responseCode != 200) return@runCatching null
-                    JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    val code = connection.responseCode
+                    val body = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    Triple(code, body, JSONObject(body))
                 } finally { connection.disconnect() }
-            }.getOrNull() ?: return false
-            if (!response.optBoolean("ok") || KunApi.sessionCookie(context) != cookie) return false
-            val nextAfter = response.optString("nextAfter")
-            val nextId = response.optString("nextId", "")
-            if (nextAfter.isBlank()) return false
-            val orders = response.optJSONArray("orders")
+            }.getOrElse {
+                // Android's Doze defers network access for every app that is not exempt, even with
+                // a running foreground service. That is not a broken connection, so say so.
+                val idle = runCatching {
+                    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isDeviceIdleMode == true
+                }.getOrDefault(false)
+                return PollResult(
+                    false,
+                    if (idle) PollOutcome.DEVICE_IDLE else PollOutcome.NETWORK,
+                    message = it.javaClass.simpleName
+                )
+            }
+            val (code, body, parsed) = response
+            val errorCode = parsed.optString("code")
+            if (code == 401 || code == 403) {
+                return PollResult(false, PollOutcome.AUTH, code, parsed.optString("error").ifBlank { errorCode })
+            }
+            if (code == 400) {
+                // A stored cursor can go stale (format change, clock skew, restored backup).
+                // Without this reset every later poll fails the same way forever.
+                prefs.edit().remove("after_$session").remove("id_$session").apply()
+                if (retryAfterReset) {
+                    val retried = pollDetailed(context, retryAfterReset = false)
+                    return if (retried.ok) PollResult(true, PollOutcome.CURSOR_RESET)
+                    else retried
+                }
+                return PollResult(false, PollOutcome.SERVER, code, errorCode.ifBlank { body.take(80) })
+            }
+            if (code !in 200..299) {
+                return PollResult(false, PollOutcome.SERVER, code, errorCode.ifBlank { "HTTP $code" })
+            }
+            if (!parsed.optBoolean("ok")) {
+                return PollResult(false, PollOutcome.SERVER, code, errorCode.ifBlank { parsed.optString("error").take(80) })
+            }
+            if (KunApi.sessionCookie(context) != cookie) {
+                return PollResult(false, PollOutcome.AUTH, code, "تغيّرت جلسة الحساب")
+            }
+            val nextAfter = parsed.optString("nextAfter")
+            val nextId = parsed.optString("nextId", "")
+            if (nextAfter.isBlank()) return PollResult(false, PollOutcome.SERVER, code, "nextAfter فارغ")
+            val orders = parsed.optJSONArray("orders")
             if (orders != null) {
                 for (i in 0 until orders.length()) {
                     val row = orders.optJSONObject(i) ?: continue
@@ -230,9 +276,9 @@ object OrderNotifications {
             prefs.edit().putString("after_$session", nextAfter).putString("id_$session", nextId).apply()
             after = nextAfter
             afterId = nextId
-            if (!response.optBoolean("hasMore", false)) return true
+            if (!parsed.optBoolean("hasMore", false)) return PollResult(true, PollOutcome.OK, code)
         }
-        return true
+        return PollResult(true, PollOutcome.OK)
     }
 
     fun clearForLogout(context: Context) {

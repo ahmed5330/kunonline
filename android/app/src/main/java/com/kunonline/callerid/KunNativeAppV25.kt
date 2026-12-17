@@ -1788,8 +1788,60 @@ private fun V25Settings(
                 when {
                     lastAlertAt <= 0L -> "لسه محصلش — شغّل المراقبة"
                     lastAlertOk -> "نجح ${v25RelativeSync(lastAlertAt)}"
-                    else -> "فشل ${v25RelativeSync(lastAlertAt)} — هيعيد المحاولة"
+                    else -> {
+                        // Show the real reason the background check failed, not a generic error.
+                        val failure = OrderAlerts.lastFailure(context)
+                        when (failure?.first) {
+                            "AUTH" -> "الجلسة انتهت — افتح التطبيق وسجّل الدخول"
+                            "NO_SESSION" -> "مفيش جلسة — افتح التطبيق"
+                            "NETWORK" -> "مفيش اتصال بالإنترنت — إعادة المحاولة"
+                            "DEVICE_IDLE" -> "الجهاز في وضع الخمول — الفحص بيرجع لما تفتح الشاشة"
+                            "SERVER" -> "خطأ من السيرفر ${failure.second} — إعادة المحاولة"
+                            "CURSOR_RESET" -> "تم إصلاح مؤشر التنبيهات"
+                            else -> "فشل ${v25RelativeSync(lastAlertAt)} — هيعيد المحاولة"
+                        }
+                    }
                 }
+            )
+            V25SettingDivider()
+            // One tap shows the exact reason the background check fails (HTTP code included), so a
+            // "connection failed" message never hides a dead session or a server error again.
+            val probeScope = rememberCoroutineScope()
+            var probeText by remember { mutableStateOf<String?>(null) }
+            var probeBusy by remember { mutableStateOf(false) }
+            V25SettingRow(
+                Icons.Outlined.NetworkCheck, "افحص الاتصال دلوقتي",
+                when {
+                    probeBusy -> "بيفحص…"
+                    probeText != null -> probeText!!
+                    else -> "يجرب السيرفر ويقولك السبب بالضبط"
+                },
+                onClick = if (probeBusy) null else ({
+                    probeBusy = true
+                    probeText = null
+                    probeScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { OrderNotifications.pollDetailed(context) }.getOrNull()
+                        }
+                        probeBusy = false
+                        probeText = when {
+                            result == null -> "فشل غير متوقع — جرّب تاني"
+                            result.ok -> "تمام — السيرفر رد بنجاح (${result.code})"
+                            result.outcome == OrderNotifications.PollOutcome.AUTH ->
+                                "الجلسة انتهت (${result.code}) — سجّل الدخول من جديد"
+                            result.outcome == OrderNotifications.PollOutcome.NO_SESSION ->
+                                "مفيش جلسة محفوظة على الجهاز — سجّل الدخول"
+                            result.outcome == OrderNotifications.PollOutcome.NETWORK ->
+                                "مفيش اتصال بالإنترنت (${result.message.take(30)})"
+                            result.outcome == OrderNotifications.PollOutcome.DEVICE_IDLE ->
+                                "الجهاز في وضع الخمول دلوقتي — جرّب والشاشة مفتوحة"
+                            result.outcome == OrderNotifications.PollOutcome.CURSOR_RESET ->
+                                "اتصلح مؤشر التنبيهات — الطلبات هتوصل دلوقتي"
+                            else -> "السيرفر رد ${result.code}" +
+                                if (result.message.isBlank()) "" else " — ${result.message.take(40)}"
+                        }
+                    }
+                })
             )
         }
         V25SettingSection("Caller ID") {

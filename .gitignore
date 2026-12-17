@@ -12,3 +12,9 @@ dist/
 
 # Local CI evidence; never upload credentials or generated reports.
 .ci-status/
+
+# Android build output (local only)
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
