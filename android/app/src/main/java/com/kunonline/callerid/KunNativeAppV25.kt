@@ -1338,15 +1338,16 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
                         label = item.label
                     )
                 }
-                Spacer(Modifier.width(2.dp))
-                Text(
-                    if (unsupported) "${visible.size} • ${MobileDateFilterState.periodLabel}"
-                    else "$chipTotal • معروض ${visible.size}",
-                    color = KunColors.Ink3,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1
-                )
             }
+            // The counter sits on its own thin line: inside the scrolling chip row it was the
+            // first thing to get clipped on a narrow phone.
+            Text(
+                if (unsupported) "${visible.size} طلب • ${MobileDateFilterState.periodLabel}"
+                else "$chipTotal طلب • معروض ${visible.size}",
+                color = KunColors.Ink3,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
             if (pageError.isNotBlank()) {
                 Text(pageError, color = KunColors.Brick, style = MaterialTheme.typography.bodySmall)
             }

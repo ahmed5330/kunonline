@@ -516,16 +516,16 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                     selectedContent = Color.White
                 )
             }
-            Spacer(Modifier.width(2.dp))
-            // The counter used to be its own line; it rides with the tabs now.
-            Text(
-                "معروض ${filtered.size} من ${board?.total ?: filtered.size}" +
-                    if (stateFilter != "all" || storeFilter.isNotBlank()) " · الفلاتر مفعلة" else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
         }
+        // Own line, outside the scrolling tabs, so the count is never clipped on a narrow phone.
+        Text(
+            "معروض ${filtered.size} من ${board?.total ?: filtered.size}" +
+                if (stateFilter != "all" || storeFilter.isNotBlank()) " · الفلاتر مفعلة" else "",
+            modifier = Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
 
         if (!loading && message.isNotBlank() && board?.ok != true) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
