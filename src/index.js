@@ -87,31 +87,55 @@ async function verifyPassword(password, stored) {
   } catch { return false; }
 }
 
-/* ---------- قفل الحساب بعد محاولات فاشلة ---------- */
+/* ---------- قفل الحساب بعد محاولات فاشلة ----------
+   العدّاد ده إجراء حماية، مش جزء من التحقق من كلمة المرور. لو أي كتابة فيه فشلت
+   (تعارض في الجدول، صلاحية، أي خطأ D1) لازم الدخول يكمل ويقول «الإيميل أو كلمة
+   المرور غير صحيحة»، ما يتحولش لخطأ سيرفر 500 زي ما كان بيحصل مع أي حساب سبق
+   إنه جرّب كلمة مرور غلط مرة. كل فشل بيتسجل في اللوج بالكود الحقيقي. */
 async function checkLock(env, email) {
-  const row = await env.DB.prepare('SELECT fails, locked_until FROM login_attempts WHERE email = ?')
-    .bind(email).first();
-  if (!row || !row.locked_until) return null;
-  const until = new Date(row.locked_until);
-  if (until > new Date()) return Math.ceil((until - new Date()) / 60000);
-  return null;
+  try {
+    const row = await env.DB.prepare('SELECT fails, locked_until FROM login_attempts WHERE email = ?')
+      .bind(email).first();
+    if (!row || !row.locked_until) return null;
+    const until = new Date(row.locked_until);
+    if (Number.isNaN(until.getTime())) return null;
+    if (until > new Date()) return Math.max(1, Math.ceil((until - new Date()) / 60000));
+    return null;
+  } catch (error) {
+    console.error('login_lock_check_failed', error?.message || String(error));
+    return null;
+  }
 }
 
 async function recordFail(env, email) {
-  const row = await env.DB.prepare('SELECT fails FROM login_attempts WHERE email = ?').bind(email).first();
-  const fails = ((row && row.fails) || 0) + 1;
-  const locked = fails >= MAX_FAILS
-    ? new Date(Date.now() + LOCK_MINUTES * 60000).toISOString()
-    : null;
-  await env.DB.prepare(
-    `INSERT INTO login_attempts (email, fails, locked_until) VALUES (?,?,?)
-     ON CONFLICT(email) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until`
-  ).bind(email, locked ? 0 : fails, locked).run();
-  return MAX_FAILS - fails;
+  try {
+    const row = await env.DB.prepare('SELECT fails FROM login_attempts WHERE email = ?').bind(email).first();
+    const fails = (Number(row && row.fails) || 0) + 1;
+    const locked = fails >= MAX_FAILS
+      ? new Date(Date.now() + LOCK_MINUTES * 60000).toISOString()
+      : null;
+    const nextFails = locked ? 0 : fails;
+    // Plain UPDATE + INSERT instead of ON CONFLICT: the upsert threw on the second attempt for
+    // an email that already had a row, which reached the user as «حصل خطأ في السيرفر».
+    const updated = await env.DB.prepare(
+      'UPDATE login_attempts SET fails = ?, locked_until = ? WHERE email = ?'
+    ).bind(nextFails, locked, email).run();
+    const changed = Number(updated?.meta?.changes ?? updated?.changes ?? 0);
+    if (!changed) {
+      await env.DB.prepare(
+        'INSERT INTO login_attempts (email, fails, locked_until) VALUES (?,?,?)'
+      ).bind(email, nextFails, locked).run();
+    }
+    return MAX_FAILS - fails;
+  } catch (error) {
+    console.error('login_attempt_record_failed', error?.message || String(error));
+    return MAX_FAILS;
+  }
 }
 
 const clearFails = (env, email) =>
-  env.DB.prepare('DELETE FROM login_attempts WHERE email = ?').bind(email).run();
+  env.DB.prepare('DELETE FROM login_attempts WHERE email = ?').bind(email).run()
+    .catch(error => console.error('login_clear_attempts_failed', error?.message || String(error)));
 
 /* ---------- تطبيع أرقام التليفونات ---------- */
 /** بيرجّع رقم مصري (01xxxxxxxxx) أو سعودي (05xxxxxxxx) نضيف، أو null لو الشكل غلط */
@@ -1120,7 +1144,7 @@ async function handleApi(request, env, url, path) {
     if (!user || !ok) {
       const left = await recordFail(env, mail);
       const hint = left > 0 && left <= 2 ? ` فاضل ${left} محاولات قبل القفل.` : '';
-      return json({ error: 'الإيميل أو كلمة المرور غير صحيحة.' + hint }, 401);
+      return json({ error: 'الإيميل أو كلمة المرور غير صحيحة.' + hint, code: 'INVALID_CREDENTIALS' }, 401);
     }
     if (user.status !== 'active') return json({ error: 'الحساب موقوف. كلّم فريق كن أونلاين.' }, 403);
 
