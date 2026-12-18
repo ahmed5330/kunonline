@@ -40,6 +40,10 @@ async function rememberEasyOrdersShortId(env,connectionId,rawPayload){
       webhookLastShortId:shortId,
       easyOrdersRecoveryHighestShortId:Math.max(previousHigh,shortId),
       ...(oldCursor?{}:{easyOrdersRecoveryCursor:Math.max(1,shortId-80)}),
+      // A delivered webhook proves the store is live and current: clear the
+      // idle probe backoff so the next scheduled run checks for a gap at once.
+      easyOrdersRecoveryIdleStreak:0,
+      easyOrdersRecoveryNextProbeAt:null,
       ...(!current.easyOrdersRecoverySeededAt?{easyOrdersRecoverySeededAt:new Date().toISOString()}:{})
     });
   });

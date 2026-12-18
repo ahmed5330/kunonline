@@ -1,5 +1,5 @@
 import {readConnectionSecrets} from './integration-provider-validation.js';
-import {easyOrdersWebhookPath,handleEasyOrdersWebhook} from './commerce-order-sync.js';
+import {easyOrdersWebhookPath,handleEasyOrdersWebhook,mapEasyOrdersStatus,normalizePhone} from './commerce-order-sync.js';
 import {mutateEasyOrdersConfig,mergeEasyOrdersRecoveryPatch} from './easyorders-connection-config.js';
 
 const text=v=>String(v??'').trim();
@@ -9,6 +9,18 @@ const ORDER_BY_ID_BASE='https://api.easy-orders.net/api/v1/external-apps/orders/
 const DEFAULT_LOOKBACK=80;
 const DEFAULT_MAX_REQUESTS=30;
 const MAX_AHEAD_MISSES=30;
+// Idle probe backoff. A webhook already delivers every new order in real time,
+// so the scheduled scan is only a safety net for a missed webhook. When the
+// newest known Short ID + 1 is still empty there is nothing to catch up on:
+// retry after a widening interval instead of spending the whole request
+// budget on 30 guaranteed 404s every five minutes.
+const IDLE_BACKOFF_MINUTES=[5,5,15,15,30,30,60];
+// After a hit, one or two empty Short IDs end the burst: the next scheduled
+// run probes again immediately, so an order that the provider has not
+// committed yet is picked up on the following tick rather than costing a
+// long walk of guaranteed 404s now.
+const BURST_MISS_LIMIT=2;
+const idleBackoffMinutes=streak=>IDLE_BACKOFF_MINUTES[Math.min(IDLE_BACKOFF_MINUTES.length-1,Math.max(0,Math.floor(Number(streak)||0))-1)]||IDLE_BACKOFF_MINUTES[0];
 
 function parseConfig(row){try{return JSON.parse(row?.config_json||'{}')}catch{return {};}}
 function positiveInt(value){const n=Math.floor(Number(value));return Number.isFinite(n)&&n>0?n:0;}
@@ -31,7 +43,7 @@ function recoveryState(config={}){
   else if(highestShortId&&!nextShortId)status='catching_up';
   return {status,highestShortId,nextShortId,estimatedRemaining,
     unresolvedAheadCount,
-    lastError:lastError||null,lastRunAt:text(config.easyOrdersRecoveryLastRunAt)||null,lastCronAt:text(config.easyOrdersRecoveryLastCronAt)||null,lastRequests:positiveInt(config.easyOrdersRecoveryLastRequests),lastRecovered:positiveInt(config.easyOrdersRecoveryLastRecovered),recoveredTotal:positiveInt(config.easyOrdersRecoveryRecoveredCount),webhookLastShortId:positiveInt(config.webhookLastShortId||config.webhookLastShortID||config.webhook_last_short_id)};
+    lastError:lastError||null,lastRunAt:text(config.easyOrdersRecoveryLastRunAt)||null,lastCronAt:text(config.easyOrdersRecoveryLastCronAt)||null,lastRequests:positiveInt(config.easyOrdersRecoveryLastRequests),lastRecovered:positiveInt(config.easyOrdersRecoveryLastRecovered),lastUnchanged:positiveInt(config.easyOrdersRecoveryLastUnchanged),idleStreak:positiveInt(config.easyOrdersRecoveryIdleStreak),nextProbeAt:text(config.easyOrdersRecoveryNextProbeAt)||null,recoveredTotal:positiveInt(config.easyOrdersRecoveryRecoveredCount),webhookLastShortId:positiveInt(config.webhookLastShortId||config.webhookLastShortID||config.webhook_last_short_id)};
 }
 function aggregateRecovery(results=[]){
   const statuses=results.map(x=>x.status),error=statuses.includes('error'),rateLimited=statuses.includes('rate_limited'),catchingUp=statuses.includes('catching_up'),providerWaiting=statuses.includes('waiting_for_provider_order'),waiting=statuses.includes('waiting_for_short_id');
@@ -70,14 +82,44 @@ async function fetchOrderByShortId(fetcher,apiKey,shortId){
   return easyOrdersGet(fetcher,`${SHORT_ORDER_BASE}${encodeURIComponent(String(shortId))}`,apiKey);
 }
 
-async function existingOrder(env,connection,order){
+async function existingOrderSnapshot(env,connection,order){
   const id=text(order?.id),config=parseConfig(connection),storeId=text(config.kunStoreId||config.storeId);
   if(!id||!storeId)return null;
   // Provider IDs are shared between Easy Orders stores; only same-store
   // orders count as previously ingested, otherwise fee reconciliation and
   // recovered order reporting silently miss new orders.
-  return env.DB.prepare('SELECT id FROM orders WHERE client_id=? AND (id=? OR ref=?) AND (store_id=? OR store_id IS NULL) LIMIT 1')
+  return env.DB.prepare('SELECT id,state,total,qty,phone,address,name,gov,product,product_note FROM orders WHERE client_id=? AND (id=? OR ref=?) AND (store_id=? OR store_id IS NULL) LIMIT 1')
     .bind(connection.client_id,id,`easyorders:${id}`,storeId).first();
+}
+// Every column the canonical webhook ingest would write for this payload.
+// Comparing it with the stored row lets the scan skip an order that has not
+// changed since the last read instead of re-ingesting it.
+function incomingEasyOrderFields(order={}){
+  const items=Array.isArray(order.cart_items)?order.cart_items:[];
+  return {
+    state:mapEasyOrdersStatus(order.status),
+    qty:items.reduce((sum,item)=>sum+(Number(item.quantity)||1),0)||1,
+    product:items.map(item=>text(item?.product?.name)).filter(Boolean).join(' + '),
+    productNote:items.flatMap(item=>(item?.variant?.variation_props||[]).map(prop=>`${text(prop.variation)}: ${text(prop.variation_prop)}`)).filter(Boolean).join('، '),
+    total:Number(order.total_cost)||0,
+    phone:normalizePhone(order.phone)||text(order.phone),
+    name:text(order.full_name),
+    gov:text(order.government),
+    address:text(order.address)
+  };
+}
+export function orderSnapshotMatches(stored,order){
+  if(!stored)return false;
+  const incoming=incomingEasyOrderFields(order);
+  return text(stored.state)===text(incoming.state)
+    &&Number(stored.total||0)===Number(incoming.total)
+    &&Number(stored.qty||0)===Number(incoming.qty)
+    &&text(stored.phone)===text(incoming.phone)
+    &&text(stored.name)===text(incoming.name)
+    &&text(stored.gov)===text(incoming.gov)
+    &&text(stored.address)===text(incoming.address)
+    &&text(stored.product)===text(incoming.product)
+    &&text(stored.product_note)===text(incoming.productNote);
 }
 
 async function ingestThroughCanonicalWebhook(env,connection,secrets,order){
@@ -113,7 +155,7 @@ async function bootstrapFromLastWebhook(env,connection,{apiKey,fetcher,lookback}
 }
 
 async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}){
-  const out={connectionId:connection.id,clientId:connection.client_id,storeId:null,requests:0,recovered:0,updated:0,missing:0,foreignStoreSkipped:0,seeded:false,rateLimited:false,highestShortId:0,nextShortId:0,estimatedRemaining:0,cumulativeRecovered:0,status:'waiting_for_short_id',recoveredOrderIds:[],error:null};
+  const out={connectionId:connection.id,clientId:connection.client_id,storeId:null,requests:0,recovered:0,updated:0,unchanged:0,missing:0,foreignStoreSkipped:0,seeded:false,rateLimited:false,idle:false,nextProbeAt:null,highestShortId:0,nextShortId:0,estimatedRemaining:0,cumulativeRecovered:0,status:'waiting_for_short_id',recoveredOrderIds:[],error:null};
   try{
     const secrets=await readConnectionSecrets(env,connection.client_id,connection.id),apiKey=text(secrets.api_key);
     if(!apiKey)throw Object.assign(new Error('مفتاح Easy Orders API غير موجود؛ لا يمكن إصلاح فجوات الطلبات تلقائيًا'),{status:409,code:'EASYORDERS_API_KEY_MISSING'});
@@ -131,6 +173,18 @@ async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}
       await patchConfig(env,connection,{easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:'waiting_for_short_id',easyOrdersRecoveryLastRequests:out.requests,easyOrdersRecoveryLastRecovered:0,easyOrdersRecoveryLastError:null});
       return out;
     }
+    // Nothing is known to be missing and the last empty probe asked us to wait:
+    // keep the run cheap (one heartbeat write, no provider request at all).
+    // A webhook that arrives meanwhile clears the backoff, and a gap
+    // (cursor<=highest) always bypasses it.
+    const pendingGap=cursor>0&&cursor<=highest,nextProbeAt=text(config.easyOrdersRecoveryNextProbeAt);
+    if(!pendingGap&&nextProbeAt&&Date.parse(nextProbeAt)>Date.now()){
+      out.status='healthy';out.idle=true;out.nextProbeAt=nextProbeAt;
+      await patchConfig(env,connection,{easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:'healthy',easyOrdersRecoveryLastRequests:0,easyOrdersRecoveryLastRecovered:0,easyOrdersRecoveryLastUnchanged:0,easyOrdersRecoveryLastError:null});
+      return out;
+    }
+    const idleStreak=positiveInt(config.easyOrdersRecoveryIdleStreak);
+    let probedAhead=false,foundAhead=false;
     const inspect=async shortId=>{
       if(out.requests>=maxRequests)return {kind:'budget'};
       // Count the HTTP attempt BEFORE awaiting it: failed requests consume
@@ -158,7 +212,15 @@ async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}
         out.foreignStoreSkipped++;
         return {kind:'foreign_store',shortId};
       }
-      const before=await existingOrder(env,connection,order),result=await ingestThroughCanonicalWebhook(env,connection,secrets,order);
+      const before=await existingOrderSnapshot(env,connection,order);
+      if(orderSnapshotMatches(before,order)){
+        // Already stored and nothing we write has changed: skip the canonical
+        // ingest (secrets read, store lookup, customer lookup, order upsert and
+        // checkpoint writes) and only advance the cursor.
+        out.unchanged++;highest=Math.max(highest,actualShort);
+        return {kind:'unchanged',order,shortId:actualShort};
+      }
+      const result=await ingestThroughCanonicalWebhook(env,connection,secrets,order);
       if(result?.id){
         if(before)out.updated++;else {out.recovered++;out.recoveredOrderIds.push(result.id);}
       }
@@ -177,14 +239,20 @@ async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}
     }
 
     if(cursor>highest&&out.requests<maxRequests&&!out.rateLimited){
+      // One probe is enough to answer "is there anything new?". Only when it
+      // answers yes do we keep walking to catch a burst of orders, and then
+      // stop again after the first gap.
+      probedAhead=true;
       let probe=highest+1,misses=0;
-      while(out.requests<maxRequests&&misses<MAX_AHEAD_MISSES&&!out.rateLimited){
+      const missLimit=Math.min(MAX_AHEAD_MISSES,BURST_MISS_LIMIT);
+      while(out.requests<maxRequests&&misses<missLimit&&!out.rateLimited){
         const found=await inspect(probe);
-        if(found.kind==='found'){
+        if(found.kind==='found'||found.kind==='unchanged'){
           highest=Math.max(highest,positiveInt(found.shortId)||probe);
-          probe=highest+1;misses=0;
+          probe=highest+1;misses=0;foundAhead=true;
         }else if(found.kind==='missing'||found.kind==='foreign_store'){
           misses++;probe++;
+          if(!foundAhead)break;
         }else break;
       }
       cursor=highest+1;
@@ -192,7 +260,14 @@ async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}
 
     const cumulative=positiveInt(config.easyOrdersRecoveryRecoveredCount)+out.recovered,estimatedRemaining=cursor<=highest?highest-cursor+1:0;
     const status=out.rateLimited?'rate_limited':(estimatedRemaining>0?'catching_up':'healthy');
-    const saved=await patchConfig(env,connection,{easyOrdersRecoveryHighestShortId:highest,easyOrdersRecoveryCursor:cursor,easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:status,easyOrdersRecoveryLastRequests:out.requests,easyOrdersRecoveryLastRecovered:out.recovered,easyOrdersRecoveryRecoveredCount:cumulative,easyOrdersRecoveryLastError:null});
+    const active=foundAhead||out.recovered>0||out.updated>0||out.unchanged>0;
+    const nextIdleStreak=active?0:(probedAhead?idleStreak+1:idleStreak);
+    const savedNextProbeAt=out.rateLimited?nextProbeAt
+      :active?null
+      :probedAhead?new Date(Date.now()+idleBackoffMinutes(nextIdleStreak)*60000).toISOString()
+      :nextProbeAt;
+    out.idleStreak=nextIdleStreak;out.nextProbeAt=savedNextProbeAt||null;
+    const saved=await patchConfig(env,connection,{easyOrdersRecoveryHighestShortId:highest,easyOrdersRecoveryCursor:cursor,easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:status,easyOrdersRecoveryLastRequests:out.requests,easyOrdersRecoveryLastRecovered:out.recovered,easyOrdersRecoveryLastUnchanged:out.unchanged,easyOrdersRecoveryIdleStreak:nextIdleStreak,easyOrdersRecoveryNextProbeAt:savedNextProbeAt,easyOrdersRecoveryRecoveredCount:cumulative,easyOrdersRecoveryLastError:null});
     out.highestShortId=positiveInt(saved.easyOrdersRecoveryHighestShortId);out.nextShortId=positiveInt(saved.easyOrdersRecoveryCursor);out.estimatedRemaining=Math.max(0,out.highestShortId-out.nextShortId+1);out.cumulativeRecovered=positiveInt(saved.easyOrdersRecoveryRecoveredCount);out.status=saved.easyOrdersRecoveryLastStatus||status;
     return out;
   }catch(error){
@@ -229,11 +304,11 @@ export function fairEasyOrdersRecoveryOrder(connections=[]){
 export async function reconcileEasyOrdersOrders(env,{clientId=null,storeId=null,connectionId=null,maxRequests=DEFAULT_MAX_REQUESTS,lookback=DEFAULT_LOOKBACK,fetcher=fetch}={}){
   const cap=bounded(maxRequests,DEFAULT_MAX_REQUESTS,1,30),back=bounded(lookback,DEFAULT_LOOKBACK,10,250),
     selected=fairEasyOrdersRecoveryOrder(selectConnections(await connectionRows(env,{clientId,connectionId}),storeId));
-  const out={ok:true,connections:selected.length,requests:0,recovered:0,updated:0,missing:0,foreignStoreSkipped:0,seeded:0,rateLimited:false,recoveredOrderIds:[],results:[]};
+  const out={ok:true,connections:selected.length,requests:0,recovered:0,updated:0,unchanged:0,missing:0,foreignStoreSkipped:0,seeded:0,rateLimited:false,idleConnections:0,recoveredOrderIds:[],results:[]};
   let remaining=cap;
   for(let i=0;i<selected.length&&remaining>0;i++){
     const fairShare=Math.max(3,Math.floor(remaining/Math.max(1,selected.length-i))),result=await reconcileConnection(env,selected[i],{maxRequests:Math.min(remaining,fairShare),lookback:back,fetcher});
-    remaining-=result.requests;out.requests+=result.requests;out.recovered+=result.recovered;out.updated+=result.updated;out.missing+=result.missing;out.foreignStoreSkipped+=result.foreignStoreSkipped;if(result.seeded)out.seeded++;if(result.rateLimited)out.rateLimited=true;out.recoveredOrderIds.push(...result.recoveredOrderIds);out.results.push(result);
+    remaining-=result.requests;out.requests+=result.requests;out.recovered+=result.recovered;out.updated+=result.updated;out.unchanged+=result.unchanged||0;if(result.idle)out.idleConnections++;out.missing+=result.missing;out.foreignStoreSkipped+=result.foreignStoreSkipped;if(result.seeded)out.seeded++;if(result.rateLimited)out.rateLimited=true;out.recoveredOrderIds.push(...result.recoveredOrderIds);out.results.push(result);
   }
   Object.assign(out,aggregateRecovery(out.results));
   // Do not claim a globally successful recovery when a connection failed or
