@@ -57,6 +57,9 @@ const stmt=(sql)=>({
     else if(sql.includes('UPDATE users SET chat_last_seen')){const u=users.get(this.args[1]);if(u)u.chat_last_seen=this.args[0];}
     else if(sql.includes('DELETE FROM users')) users.delete(this.args[0]);
     else if(sql.includes('INSERT INTO login_attempts')) attempts.set(this.args[0],{email:this.args[0],fails:this.args[1],locked_until:this.args[2]});
+    else if(sql.startsWith('UPDATE login_attempts SET fails')){const[nextFails,locked,email]=this.args;
+      if(!attempts.has(email)) return {meta:{changes:0}};
+      attempts.set(email,{email,fails:nextFails,locked_until:locked}); return {meta:{changes:1}};}
     else if(sql.includes('DELETE FROM login_attempts')) attempts.delete(this.args[0]);
     else if(sql.includes('INSERT INTO orders')){
       const [id,client_id,store_id,ref,customer_id,date,name,phone,gov,address,product,product_id,variant_id,product_note,unit_price,qty,total,
@@ -268,6 +271,13 @@ check('التظبيط مرة واحدة بس',
   (await call('/api/setup',{method:'POST',body:JSON.stringify({email:'x@y.com',password:'Another123'})})).status===403);
 check('كلمة مرور غلط مرفوضة',
   (await call('/api/login',{method:'POST',body:JSON.stringify({email:'ahmed@kun-online.com',password:'nope12345'})})).status===401);
+// A second failed attempt for the same email used to hit the login_attempts upsert and return
+// 500 «حصل خطأ في السيرفر» instead of the real "wrong password" answer.
+const repeatFail1=await call('/api/login',{method:'POST',body:JSON.stringify({email:'repeat@x.com',password:'wrong1'})});
+const repeatFail2=await call('/api/login',{method:'POST',body:JSON.stringify({email:'repeat@x.com',password:'wrong2'})});
+check('محاولة فاشلة أولى بترجع 401', repeatFail1.status===401);
+check('محاولة فاشلة تانية بترجع 401 مش 500', repeatFail2.status===401);
+check('رسالة المحاولة التانية واضحة', (await repeatFail2.json()).error.includes('كلمة المرور'));
 check('دخول صح', (await call('/api/login',{method:'POST',body:JSON.stringify({email:'ahmed@kun-online.com',password:'MyStr0ngPass'})})).status===200);
 
 head('حسابات العملاء');
