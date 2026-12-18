@@ -1,5 +1,7 @@
 package com.kunonline.callerid
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.unit.sp
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -454,25 +456,28 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+            modifier = Modifier.fillMaxWidth().background(KunColors.Surface)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.weight(1f),
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                placeholder = { Text("بحث بالعميل أو الهاتف أو الطلب") },
+                modifier = Modifier.weight(1f).height(46.dp),
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                placeholder = { Text("بحث بالعميل أو الهاتف أو الطلب", fontSize = 13.sp) },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(14.dp)
             )
-            IconButton(onClick = { filtersExpanded = !filtersExpanded }) {
+            IconButton(onClick = { filtersExpanded = !filtersExpanded }, modifier = Modifier.size(40.dp)) {
                 Icon(if (filtersExpanded) Icons.Outlined.FilterAltOff else Icons.Outlined.Tune,
-                    contentDescription = if (filtersExpanded) "إخفاء الفلاتر" else "عرض الفلاتر")
+                    contentDescription = if (filtersExpanded) "إخفاء الفلاتر" else "عرض الفلاتر",
+                    modifier = Modifier.size(20.dp))
             }
-            IconButton(onClick = { refreshBoard() }, enabled = !loading) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "تحديث")
+            IconButton(onClick = { refreshBoard() }, enabled = !loading, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "تحديث", modifier = Modifier.size(20.dp))
             }
         }
         if (filtersExpanded) {
@@ -493,15 +498,12 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
         // Status tabs are ALWAYS visible. The waiting-confirmation queue is the
         // only default queue; other lifecycle stages have dedicated lists.
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             v23CustomerServiceStates().forEach { (key, label) ->
-                FilterChip(
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = KunV3.Blue,
-                        selectedLabelColor = Color.White
-                    ),
+                KunDenseChip(
                     selected = stateFilter == key,
                     onClick = {
                         if (stateFilter != key) {
@@ -509,18 +511,22 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                             selectedOrder = null
                         }
                     },
-                    label = { Text(label) }
+                    label = label,
+                    selectedContainer = KunV3.Blue,
+                    selectedContent = Color.White
                 )
             }
+            Spacer(Modifier.width(2.dp))
+            // The counter used to be its own line; it rides with the tabs now.
+            Text(
+                "معروض ${filtered.size} من ${board?.total ?: filtered.size}" +
+                    if (stateFilter != "all" || storeFilter.isNotBlank()) " · الفلاتر مفعلة" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
         }
-        Text(
-            "خدمة العملاء · ${v23CustomerServiceStates().firstOrNull { it.first == stateFilter }?.second ?: "الطلبات"} · " +
-                "معروض ${filtered.size} من ${board?.total ?: filtered.size} طلب" +
-                if (stateFilter != "all" || storeFilter.isNotBlank()) " · الفلاتر مفعلة" else "",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+
         if (!loading && message.isNotBlank() && board?.ok != true) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {

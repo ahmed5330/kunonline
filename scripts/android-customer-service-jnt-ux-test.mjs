@@ -27,7 +27,11 @@ assert.ok(cs.includes('order.ref, order.product'), 'Full reference must remain s
 assert.ok(app.includes('onClick = { selected = MobileV25Tab.CUSTOMER_SERVICE }'));
 assert.ok(app.includes('label = { Text("الأقسام") }'));
 assert.ok(app.includes('contentDescription = "خدمة العملاء"'));
-assert.ok(app.includes('MobileDateFilterBar(compact = selected == MobileV25Tab.CUSTOMER_SERVICE)'));
+// Customer Service keeps the compact period control, but it now lives inside the board's own tab
+// row instead of a full-width row of its own (the header was eating the first screen).
+assert.ok(app.includes('if (selected != MobileV25Tab.CUSTOMER_SERVICE) MobileDateFilterBar()'));
+assert.ok(app.includes('MobileDateChip()'));
+assert.ok(dates.includes('fun MobileDateChip('));
 assert.ok(app.includes('onEditShipping = { openCustomerServiceJntEditor(context, order.id, order.storeId) }'));
 assert.ok(dates.includes('compact: Boolean = false'));
 assert.ok(dates.includes('DropdownMenu(expanded = expanded'));

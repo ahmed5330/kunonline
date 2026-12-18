@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -177,6 +178,39 @@ object MobileDateFilterState {
         orders.filter { matches(it.date, it.createdAt) }
 }
 
+/**
+ * The period selector as one dense chip with its dropdown.
+ *
+ * Customer Service draws it inside the same row as its two board tabs instead of giving the
+ * period its own full-width row above the search box.
+ */
+@Composable
+fun MobileDateChip(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val start = MobileDateFilterState.customStart
+    val end = MobileDateFilterState.customEnd
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        KunDenseChip(
+            selected = true,
+            onClick = { expanded = true },
+            label = "الفترة: ${MobileDateFilterState.periodLabel} ▾"
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            MobileDatePreset.entries.forEach { item ->
+                DropdownMenuItem(text = { Text(item.label) }, onClick = {
+                    expanded = false
+                    if (item == MobileDatePreset.CUSTOM) {
+                        showCustomRangePicker(context, start, end) { from, to ->
+                            MobileDateFilterState.selectCustom(from, to)
+                        }
+                    } else MobileDateFilterState.select(item)
+                })
+            }
+        }
+    }
+}
+
 @Composable
 fun MobileDateFilterBar(modifier: Modifier = Modifier, compact: Boolean = false) {
     val context = LocalContext.current
@@ -188,28 +222,7 @@ fun MobileDateFilterBar(modifier: Modifier = Modifier, compact: Boolean = false)
     if (compact) {
         Surface(modifier = modifier.fillMaxWidth(), color = KunColors.Surface, tonalElevation = 1.dp) {
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-                Box {
-                    FilterChip(
-                        selected = true,
-                        onClick = { expanded = true },
-                        label = { Text("الفترة: ${MobileDateFilterState.periodLabel} ▾") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = KunColors.PineSoft, selectedLabelColor = KunColors.Pine
-                        )
-                    )
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        MobileDatePreset.entries.forEach { item ->
-                            DropdownMenuItem(text = { Text(item.label) }, onClick = {
-                                expanded = false
-                                if (item == MobileDatePreset.CUSTOM) {
-                                    showCustomRangePicker(context, start, end) { from, to ->
-                                        MobileDateFilterState.selectCustom(from, to)
-                                    }
-                                } else MobileDateFilterState.select(item)
-                            })
-                        }
-                    }
-                }
+                MobileDateChip()
             }
         }
         return
@@ -220,13 +233,16 @@ fun MobileDateFilterBar(modifier: Modifier = Modifier, compact: Boolean = false)
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             MobileDatePreset.entries.forEach { item ->
                 val customLabel = if (item == MobileDatePreset.CUSTOM && start != null && end != null) {
                     "مدة معينة ${start.dayOfMonth}/${start.monthValue}–${end.dayOfMonth}/${end.monthValue}"
                 } else item.label
-                FilterChip(
+                // Same presets, one notch denser: the period row was eating a full line above
+                // every list for no gain.
+                KunDenseChip(
                     selected = selected == item,
                     onClick = {
                         if (item == MobileDatePreset.CUSTOM) {
@@ -237,12 +253,7 @@ fun MobileDateFilterBar(modifier: Modifier = Modifier, compact: Boolean = false)
                             MobileDateFilterState.select(item)
                         }
                     },
-                    label = { Text(customLabel) },
-                    modifier = Modifier.padding(horizontal = 3.dp),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = KunColors.PineSoft,
-                        selectedLabelColor = KunColors.Pine
-                    )
+                    label = customLabel
                 )
             }
         }

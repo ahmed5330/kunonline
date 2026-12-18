@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -127,6 +131,41 @@ fun KunPageIntro(title: String, subtitle: String? = null, modifier: Modifier = M
             Text(it, style = MaterialTheme.typography.bodyMedium, color = KunColors.Ink2)
         }
     }
+}
+
+/**
+ * Dense filter chip for the list headers.
+ *
+ * The Orders and Customer Service screens each stacked a title, a subtitle, a search box, a chip
+ * row and a counter above the first card, which pushed the actual orders past the middle of the
+ * phone. The same controls at a smaller height keep every filter one tap away without eating the
+ * first screen. Behaviour is unchanged: same selection, same click handlers.
+ */
+@Composable
+fun KunDenseChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    selectedContainer: Color = KunColors.PineSoft,
+    selectedContent: Color = KunColors.Pine
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.height(32.dp),
+        shape = RoundedCornerShape(16.dp),
+        label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+        leadingIcon = leadingIcon?.let { icon ->
+            { Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp)) }
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = selectedContainer,
+            selectedLabelColor = selectedContent,
+            selectedLeadingIconColor = selectedContent
+        )
+    )
 }
 
 @Composable

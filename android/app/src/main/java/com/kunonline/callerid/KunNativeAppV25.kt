@@ -445,7 +445,9 @@ fun KunNativeAppV25(
                     }
                 ) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding)) {
-                        MobileDateFilterBar(compact = selected == MobileV25Tab.CUSTOMER_SERVICE)
+                        // Customer Service draws the period chip inside its own tab row, so the
+                        // screen does not spend a full row on it before the search box.
+                        if (selected != MobileV25Tab.CUSTOMER_SERVICE) MobileDateFilterBar()
                         Box(Modifier.fillMaxWidth().weight(1f)) {
                             when (selected) {
                                 MobileV25Tab.HOME -> V25Home(
@@ -1307,35 +1309,44 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().background(KunColors.Surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            KunPageIntro("الطلبات", "بطاقات أوضح وإجراءات أسرع للمكالمة والمتابعة")
+        // Compact header: the app bar already names the section, so the title/subtitle block is
+        // gone and everything else is one notch denser. The first card moves up ~100dp.
+        Column(
+            Modifier.fillMaxWidth().background(KunColors.Surface)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("ابحث بالعميل أو الهاتف أو رقم الطلب") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                placeholder = { Text("ابحث بالعميل أو الهاتف أو رقم الطلب", fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
                 singleLine = true,
-                shape = KunRadius
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(14.dp)
             )
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 V25OrderFilter.entries.forEach { item ->
-                    FilterChip(
+                    KunDenseChip(
                         selected = filter == item,
                         onClick = { filter = item },
-                        label = { Text(item.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = KunColors.PineSoft,
-                            selectedLabelColor = KunColors.Pine
-                        )
+                        label = item.label
                     )
                 }
+                Spacer(Modifier.width(2.dp))
+                Text(
+                    if (unsupported) "${visible.size} • ${MobileDateFilterState.periodLabel}"
+                    else "$chipTotal • معروض ${visible.size}",
+                    color = KunColors.Ink3,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
+                )
             }
-            Text(
-                if (unsupported) "${visible.size} طلب • ${MobileDateFilterState.periodLabel}"
-                else "$chipTotal طلب • معروض ${visible.size} • ${MobileDateFilterState.periodLabel}",
-                color = KunColors.Ink2, style = MaterialTheme.typography.labelLarge
-            )
             if (pageError.isNotBlank()) {
                 Text(pageError, color = KunColors.Brick, style = MaterialTheme.typography.bodySmall)
             }
@@ -1387,23 +1398,25 @@ private fun V25CustomerServiceHub(snapshot: CommerceSnapshot, onGlobalRefresh: (
     val dateRevision = MobileDateFilterState.revision
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().background(KunColors.Surface).padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth().background(KunColors.Surface).padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FilterChip(
+            KunDenseChip(
                 selected = !contacting,
                 onClick = { contacting = false },
-                label = { Text("لوحة خدمة العملاء") },
-                leadingIcon = { Icon(Icons.Outlined.SupportAgent, null, Modifier.size(18.dp)) },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = KunColors.PineSoft, selectedLabelColor = KunColors.Pine)
+                label = "لوحة خدمة العملاء",
+                leadingIcon = Icons.Outlined.SupportAgent
             )
-            FilterChip(
+            KunDenseChip(
                 selected = contacting,
                 onClick = { contacting = true },
-                label = { Text("جاري التواصل") },
-                leadingIcon = { Icon(Icons.Outlined.PhoneInTalk, null, Modifier.size(18.dp)) },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = KunColors.GoldSoft, selectedLabelColor = KunColors.Gold)
+                label = "جاري التواصل",
+                leadingIcon = Icons.Outlined.PhoneInTalk,
+                selectedContainer = KunColors.GoldSoft,
+                selectedContent = KunColors.Gold
             )
+            Spacer(Modifier.weight(1f))
+            MobileDateChip()
         }
         key(dateRevision) {
             if (contacting) V25Contacting(onGlobalRefresh)
