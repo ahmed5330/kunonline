@@ -361,8 +361,18 @@ export default {
   },
   scheduled(event,env,ctx){
     const dataEnv=previewRuntimeEnv(env);
-    ctx?.waitUntil?.(reconcileMonthlySubscriptions(dataEnv,{limit:1000}).catch(()=>[]));
-    ctx?.waitUntil?.(reconcileTrackedOrderLifecycles(dataEnv,{limit:1000,actor:'scheduled'}).catch(()=>({ok:false})));
+    // D1 read budget: these three passes used to run on every cron tick, which is 396
+    // ticks a day on the production triggers. Each one is a safety net over data that
+    // changes far slower than five minutes, so run it at the cadence its data changes.
+    const cron=String(event?.cron||''),tickAt=Number(event?.scheduledTime)||Date.now();
+    const twoHourly=String(event?.cron||'')==='0 */2 * * *';
+    const hourly=cron!=='*/5 * * * *'&&new Date(tickAt).getUTCMinutes()===0;
+    if(twoHourly||hourly){
+      ctx?.waitUntil?.(reconcileMonthlySubscriptions(dataEnv,{limit:1000}).catch(()=>[]));
+    }
+    if(twoHourly||cron==='*/15 * * * *'||cron==='* * * * *'){
+      ctx?.waitUntil?.(reconcileTrackedOrderLifecycles(dataEnv,{limit:1000,actor:'scheduled'}).catch(()=>({ok:false})));
+    }
     if(String(event?.cron||'')==='0 */2 * * *'){
       ctx?.waitUntil?.(reconcileAllClientsUnitCoverage(dataEnv,{limit:1000,actor:'scheduled'}).catch(()=>({ok:false})));
     }

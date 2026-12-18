@@ -319,7 +319,14 @@ async function fetchV27(request,env,ctx={}){
 export default {
   fetch:fetchV27,
   scheduled(controller,env,ctx){
-    ctx?.waitUntil?.(Promise.all([syncLegacyBillingMirrors(env).catch(()=>[]),reconcileUnbilledOrders(env,{limit:150}).catch(()=>[])]));
+    // D1 read budget: this pass walks every order row created after each wallet's
+    // billing start, so running it on all 396 daily ticks was the largest single read
+    // cost. Orders are still billed on arrival (billOrder) and on /api/orders/bulk;
+    // the scheduled pass stays as an hourly safety net plus the two-hourly tick.
+    const cron=String(controller?.cron||''),tickAt=Number(controller?.scheduledTime)||Date.now();
+    if(cron==='0 */2 * * *'||(cron!=='*/5 * * * *'&&new Date(tickAt).getUTCMinutes()===0)){
+      ctx?.waitUntil?.(Promise.all([syncLegacyBillingMirrors(env).catch(()=>[]),reconcileUnbilledOrders(env,{limit:150}).catch(()=>[])]));
+    }
     return commerceV26.scheduled?.(controller,env,ctx);
   }
 };
