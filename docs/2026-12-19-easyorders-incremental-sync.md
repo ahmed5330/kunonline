@@ -24,25 +24,54 @@ Per 5-minute tick, per connected store, the recovery path costs:
 
 `src/easyorders-order-reconciliation.js`
 
-1. **One probe instead of thirty.** The ahead scan probes `highest+1`. A miss ends the run at once. Only a hit opens the burst walk, which stops after `BURST_MISS_LIMIT` (2) consecutive misses and never exceeds the existing `MAX_AHEAD_MISSES` cap.
-2. **Idle backoff.** A miss stores `easyOrdersRecoveryIdleStreak` and `easyOrdersRecoveryNextProbeAt`. The next runs inside that window cost **no provider request at all** (one heartbeat write keeps `/health/easyorders-sync` fresh, which is what the 20-minute freshness check reads). The ladder is 5, 5, 15, 15, 30, 30, then 60 minutes.
-3. **A webhook clears the backoff.** `rememberEasyOrdersShortId` now also writes `easyOrdersRecoveryIdleStreak:0` and `easyOrdersRecoveryNextProbeAt:null`, so a live store is checked on the next tick and a quiet store stops being polled.
-4. **Unchanged orders are not re-ingested.** Before calling the canonical ingest, the scan reads the stored row and compares every column the ingest would write (state, total, qty, phone, name, gov, address, product, product note). Identical means the cursor advances and nothing is written.
-5. **A gap always wins.** `cursor <= highest` bypasses the backoff, so an order that the webhook never delivered is still fetched on the next tick.
+1. **A bounded lookahead instead of a 30-id walk.** Each tick probes `highest+1`. When that is empty, the widening sweep probes `+2, +4, +8, +16, +30`, so an order hidden behind a hole is still seen in the same run instead of never. A hit opens the contiguous burst walk, which stops after `BURST_MISS_LIMIT` (2) gaps.
+2. **The cursor never steps over an id it did not read.** A hit at `highest+1` advances the cursor; a hit further out leaves the cursor at the first unread id and the contiguous scan reads the range on the following runs, then closes it.
+3. **The cheap probe runs every tick; only the widening sweep backs off.** Backoff ladder 5, 5, 15, 15, 30 minutes (`easyOrdersRecoveryIdleStreak`, `easyOrdersRecoveryNextProbeAt`). A normal new order is therefore still seen within five minutes, always.
+4. **Backoff is only allowed when webhooks are proven.** A store that delivered a webhook in the last 24 hours backs off to 30 minutes at most. A store that never delivered one has no proven path but the scan, so it sweeps every tick and never backs off.
+5. **A webhook clears the backoff** (`rememberEasyOrdersShortId` writes `easyOrdersRecoveryIdleStreak:0`, `easyOrdersRecoveryNextProbeAt:null`).
+6. **Unchanged orders are not re-ingested.** Before calling the canonical ingest the scan reads the stored row and compares every column the ingest would write (state, total, qty, phone, name, gov, address, product, product note). Identical means the cursor advances and nothing is written.
+7. **A gap always wins.** `cursor <= highest` bypasses the backoff.
 
-`src/index-commerce-v34.js` — the webhook checkpoint resets the idle backoff (point 3).
+`src/index-commerce-v34.js` — the webhook checkpoint resets the idle backoff (point 5).
 
 `src/commerce-order-sync.js` — `normalizePhone` is exported so the comparison uses the exact same normalisation the ingest does (no behaviour change).
 
 `ops/sql/2026-12-19-easyorders-incremental-indexes.sql` — additive indexes for the two lookups the ingest runs per order. **Not applied, approval only.**
 
+## The N+1 hole case
+
+Short IDs are not guaranteed contiguous: an order can be deleted in Easy Orders, assigned a number and never committed, or its status callback can be lost. Nothing in the provider's documentation promises a dense sequence, and this codebase already carries `easyOrdersRecoveryPendingShortIds`, `waiting_for_provider_order` and a 30-id ahead window because of exactly that (see `docs/2026-10-24-easyorders-sync-incident.md`, "delayed provider Short IDs"). So the hole case cannot be dismissed and is handled:
+
+| Situation | When the order behind the hole is seen |
+| --- | --- |
+| Webhooks proven (one in the last 24h), no gap open | next widening sweep: at most 30 minutes (ladder 5/5/15/15/30) |
+| No webhook ever delivered, or a gap already open | every tick sweeps: at most 5 minutes |
+| Any webhook arrives | backoff cleared, sweep on the next tick |
+| Order at `highest+1` (no hole) | every tick, at most 5 minutes, always |
+
+Once the order is seen, the cursor closes the range behind it: one extra run per 29 unread ids.
+
+Tested: `scripts/easyorders-incremental-sync-test.mjs` scenario 8 runs exactly this — 501 missing, 502 present, its webhook never arrives — and asserts 502 is found and ingested in the same run, that the cursor is not moved over the hole, that the connection reports `catching_up`, and that the following run re-reads 502 without writing it and closes the gap at 503.
+
 ## Cost after the change
 
-Per idle store, per day: **≈28 upstream requests instead of 8,640** (99.7%). Per order that the webhook already delivered: **1 D1 read instead of ~5 reads and 2 writes.**
+Simulated with a frozen clock over 288 five-minute ticks (one store, one day, no orders arriving), running the real module against a stubbed D1:
 
-A day with no orders at all: 2 probes at 5 minutes, 2 at 15, 2 at 30, then one an hour — about 28 requests.
+| | before | after, webhooks proven | after, no webhook ever |
+| --- | --- | --- | --- |
+| EasyOrders requests / day | 8,640 | **558** (−93.5%) | **1,728** (−80%) |
+| D1 statements / day (idle) | 1,152 | **1,152** (unchanged) | **1,152** (unchanged) |
 
-A day with traffic: each webhook resets the streak, so the tick after it spends 1 probe, and if that probe finds the delivered order it spends 2 more to close the burst. Requests now scale with order volume rather than with the number of ticks.
+**The two numbers are separate and must not be added up.** The idle ticks still write a heartbeat (`easyOrdersRecoveryLastRunAt`) plus three reads (connections, secrets, config), so D1 cost per idle tick is unchanged at 4 statements. What the change removes on the idle path is provider requests only.
+
+The D1 saving is on the order path, measured the same way (one run, one order, same stub):
+
+| One run | before | after |
+| --- | --- | --- |
+| Order already stored at `highest+1` | 30 requests, 13 statements (9 reads, 2 inserts, 2 updates) | 3 requests, 5 statements (4 reads, 0 inserts, 1 update) |
+| Brand-new order at `highest+1` | 30 requests, 14 statements | 3 requests, 14 statements (unchanged — new data must be written) |
+
+So per order that the webhook already delivered and the scan re-reads, D1 goes from 9 reads + 2 writes to 1 read + 0 writes. At 50 such orders a day that is 650 → 250 statements. The indexes in `ops/sql/` cut the rows read inside those statements further, and they are the only part of this that needs D1 approval.
 
 ## What this does not fix
 
@@ -52,7 +81,11 @@ A day with traffic: each webhook resets the streak, so the tick after it spends 
 
 ## Verification
 
-- `node scripts/easyorders-incremental-sync-test.mjs` — 7 scenarios: one-probe idle run, backoff honoured, unchanged order skipped with zero writes, new order ingested, provider failure leaves the cursor untouched, first-run seed and its 80-Short-ID window.
+- `node scripts/easyorders-incremental-sync-test.mjs` — 9 scenarios: bounded lookahead on an idle tick, sweep deferred inside the backoff, sweep every tick when no webhook has ever arrived, the N+1 hole reaching N+2 in the same run, unchanged order skipped with zero writes, new order ingested, provider failure leaves the cursor untouched, first-run seed and its 80-Short-ID window, webhook backoff reset wired in v34.
 - Existing suites still pass: `scripts/order-sync-test.mjs`, `scripts/easyorders-health-freshness-test.mjs`, `scripts/easyorders-sync-concurrency-sqlite-test.mjs`, `scripts/easyorders-provider-waiting-reader-test.mjs`, `scripts/order-workflow-store-visibility-regression-test.mjs`, `scripts/payment-status-evidence-test.mjs`.
 
-Not verified: the deployed Production build, live D1 read/write counters and the live request count against Easy Orders. The numbers above are computed from the code paths, not read from Cloudflare analytics.
+Not verified: the deployed Production build, live D1 read/write counters and the live request count against Easy Orders. The numbers above come from running this module against a stubbed D1 with a frozen clock, not from Cloudflare analytics.
+
+## Delivery
+
+Branch pushed: `perf/easyorders-incremental-sync-20261219` at `9f84af59` plus the follow-up commits for the lookahead. No merge, no deploy, no D1 change.

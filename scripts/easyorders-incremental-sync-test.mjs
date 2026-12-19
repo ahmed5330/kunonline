@@ -12,8 +12,10 @@ const apiKeyCiphertext=b64(new Uint8Array(await crypto.subtle.encrypt({name:'AES
 const ENV_KEY=b64(testKey),ENV_IV=b64(iv);
 
 // ---------------------------------------------------------------- fixtures
+const minutesAgo=n=>new Date(Date.now()-n*60_000).toISOString();
 const CONNECTION={id:'CONN-1',client_id:'CLIENT-1',provider:'easyorders',status:'connected',external_store_id:'STORE-EXT-1',
-  config_json:JSON.stringify({kunStoreId:'STORE-KUN-1',easyOrdersRecoveryHighestShortId:500,easyOrdersRecoveryCursor:501,easyOrdersRecoveryLastStatus:'healthy'})};
+  config_json:JSON.stringify({kunStoreId:'STORE-KUN-1',easyOrdersRecoveryHighestShortId:500,easyOrdersRecoveryCursor:501,easyOrdersRecoveryLastStatus:'healthy',webhookLastReceivedAt:minutesAgo(10)})};
+const connectionWith=(patch)=>({...CONNECTION,config_json:JSON.stringify({...JSON.parse(CONNECTION.config_json),...patch})});
 const ORDER={id:'EO-ORDER-501',short_id:501,store_id:'STORE-EXT-1',status:'confirmed',full_name:'عميل',phone:'01000000000',government:'أسيوط',address:'شارع',total_cost:300,updated_at:'2026-12-19T00:00:00.000Z',
   cart_items:[{quantity:1,price:300,product:{name:'كريم'},variant:{variation_props:[]}}]};
 
@@ -73,36 +75,57 @@ assert.equal(orderSnapshotMatches({...stored,total:250},ORDER),false,'a total ch
 assert.equal(orderSnapshotMatches({...stored,address:'عنوان تاني'},ORDER),false,'an address change must re-ingest');
 assert.equal(orderSnapshotMatches({...stored,phone:'01111111111'},ORDER),false,'a phone change must re-ingest');
 
-// ------------------------------------------------- 2. idle run: one probe
+// ------------------------------------ 2. idle run: bounded lookahead probes
 {
   const db=fakeDb(),fetcher=fetcherFrom([]);
   const result=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
-  assert.equal(result.requests,1,`an idle run must cost exactly one provider request, got ${result.requests}`);
-  assert.deepEqual(fetcher.calls,[501],'the idle run probes only the newest Short ID + 1');
+  assert.equal(result.requests,6,`an idle run costs the bounded lookahead (6 probes), got ${result.requests}`);
+  assert.deepEqual(fetcher.calls,[501,502,504,508,516,530],'the lookahead widens geometrically from highest+1');
   const saved=JSON.parse(db.connections[0].config_json);
   assert.equal(saved.easyOrdersRecoveryIdleStreak,1,'the idle streak advances');
-  assert.ok(Date.parse(saved.easyOrdersRecoveryNextProbeAt)>Date.now(),'a next probe time is stored');
+  assert.ok(Date.parse(saved.easyOrdersRecoveryNextProbeAt)>Date.now(),'a next probe time is stored while webhooks are healthy');
   assert.equal(saved.easyOrdersRecoveryCursor,501,'the cursor stays at the newest known Short ID + 1');
   assert.equal(result.status,'healthy');
 }
 
-// ------------------------------------------- 3. inside the backoff window
+// ------------------ 2b. no webhook ever delivered: sweep every single tick
 {
-  const nextProbeAt=new Date(Date.now()+10*60_000).toISOString();
-  const connection={...CONNECTION,config_json:JSON.stringify({...JSON.parse(CONNECTION.config_json),easyOrdersRecoveryIdleStreak:3,easyOrdersRecoveryNextProbeAt:nextProbeAt})};
+  const connection=connectionWith({webhookLastReceivedAt:null});
   const db=fakeDb({connections:[connection]}),fetcher=fetcherFrom([]);
   const result=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
-  assert.equal(result.requests,0,'a run inside the backoff window must not call the provider');
-  assert.deepEqual(fetcher.calls,[]);
+  assert.equal(result.requests,6,'the scan still sweeps every tick when no webhook has ever arrived');
+  const saved=JSON.parse(db.connections[0].config_json);
+  assert.equal(saved.easyOrdersRecoveryNextProbeAt,null,'no backoff is stored while the webhook path is unproven');
+}
+
+// ------------------------- 3. inside the backoff: cheap probe, no sweep
+{
+  const nextProbeAt=new Date(Date.now()+10*60_000).toISOString();
+  const connection=connectionWith({easyOrdersRecoveryIdleStreak:3,easyOrdersRecoveryNextProbeAt:nextProbeAt,webhookLastReceivedAt:minutesAgo(15)});
+  const db=fakeDb({connections:[connection]}),fetcher=fetcherFrom([]);
+  const result=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
+  assert.deepEqual(fetcher.calls,[501],'inside the backoff only the immediate successor is probed');
   assert.equal(result.idleConnections,1);
-  assert.equal(JSON.parse(db.connections[0].config_json).easyOrdersRecoveryNextProbeAt,nextProbeAt,'the backoff time is preserved');
+  assert.equal(JSON.parse(db.connections[0].config_json).easyOrdersRecoveryNextProbeAt,nextProbeAt,'the sweep time is preserved');
+}
+
+// -------------------- 3b. a hole inside the backoff waits for the sweep
+{
+  const nextProbeAt=new Date(Date.now()+10*60_000).toISOString();
+  const connection=connectionWith({easyOrdersRecoveryIdleStreak:3,easyOrdersRecoveryNextProbeAt:nextProbeAt,webhookLastReceivedAt:minutesAgo(15)});
+  const db=fakeDb({connections:[connection]}),fetcher=fetcherFrom([{...ORDER,id:'EO-502',short_id:502}]);
+  const result=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
+  assert.deepEqual(fetcher.calls,[501],'a hole behind 501 is not swept until the backoff expires');
+  assert.equal(result.recovered,0);
+  const after=JSON.parse(db.connections[0].config_json);
+  assert.equal(after.easyOrdersRecoveryHighestShortId,500,'the ceiling is unchanged while the sweep is deferred');
 }
 
 // ------------------------------- 4. unchanged order: no re-ingest, no write
 {
   const db=fakeDb({storedOrder:{...stored}}),fetcher=fetcherFrom([ORDER]);
   const result=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
-  assert.equal(result.requests,3,'a hit plus the burst misses cost three requests');
+  assert.equal(result.requests,3,'a hit at highest+1 plus the two burst misses cost three requests');
   assert.equal(result.unchanged,1,'the order is reported as unchanged');
   assert.equal(result.recovered,0);
   assert.equal(db.writes().filter(sql=>/INSERT INTO orders|INSERT INTO customers/.test(sql)).length,0,'an unchanged order must not be written again');
@@ -146,4 +169,36 @@ assert.equal(orderSnapshotMatches({...stored,phone:'01111111111'},ORDER),false,'
   assert.equal(saved.easyOrdersRecoveryLastStatus,'catching_up');
 }
 
-console.log('Easy Orders incremental sync passed: idle runs cost one probe, backoff is honoured, unchanged orders are skipped, new orders are ingested, failures never advance the cursor, and the first run seeds from the last webhook.');
+// ---------------- 8. N+1 missing, N+2 exists, its webhook never arrived
+{
+  const order502={...ORDER,id:'EO-ORDER-502',short_id:502};
+  const db=fakeDb(),fetcher=fetcherFrom([order502]);
+  const first=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
+  const saved=JSON.parse(db.connections[0].config_json);
+  assert.deepEqual(fetcher.calls.slice(0,2),[501,502],'the lookahead skips the hole at 501 and reaches 502');
+  assert.equal(saved.easyOrdersRecoveryHighestShortId,502,'the order behind the hole raises the ceiling in the same run');
+  assert.equal(first.recovered,1,'the order behind the hole is ingested in the same run');
+  assert.equal(saved.easyOrdersRecoveryCursor,501,'the cursor is not moved over the unread hole');
+  assert.equal(saved.easyOrdersRecoveryLastStatus,'catching_up','the unread hole keeps the connection catching up');
+  assert.ok(Date.parse(saved.easyOrdersRecoveryNextProbeAt||'1970-01-01')<=Date.now()+1000,'no backoff is stored while a gap is open');
+
+  // The next run walks the hole, re-reads 502 without writing it again and
+  // closes the gap. The fake DB is stateless, so stand in for the row the
+  // first run wrote.
+  db.storedOrder={...stored,id:'EO-ORDER-502'};
+  const second=await reconcileEasyOrdersOrders({DB:db,INTEGRATION_ENCRYPTION_KEY:ENV_KEY,SESSION_SECRET:'test-session-secret'},{maxRequests:30,lookback:80,fetcher});
+  const after=JSON.parse(db.connections[0].config_json);
+  assert.equal(second.recovered,0,'the second run recovers nothing new');
+  assert.ok(second.unchanged>=1,'the second run sees 502 as already stored');
+  assert.equal(after.easyOrdersRecoveryCursor,503,'the cursor passes the hole and 502');
+  assert.equal(after.easyOrdersRecoveryHighestShortId,502);
+}
+
+// ------------------------ 9. the webhook clears the idle backoff (v34 wiring)
+{
+  const source=await (await import('node:fs/promises')).readFile(new URL('../src/index-commerce-v34.js',import.meta.url),'utf8');
+  assert.match(source,/easyOrdersRecoveryIdleStreak:0/,'a delivered webhook resets the idle streak');
+  assert.match(source,/easyOrdersRecoveryNextProbeAt:null/,'a delivered webhook clears the next probe time');
+}
+
+console.log('Easy Orders incremental sync passed: idle runs cost the bounded lookahead, backoff is honoured only while webhooks are healthy, a hole at N+1 still reaches N+2 in the same run, unchanged orders are skipped, new orders are ingested, failures never advance the cursor, and the first run seeds from the last webhook.');

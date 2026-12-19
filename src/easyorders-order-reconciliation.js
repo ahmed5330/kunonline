@@ -14,13 +14,30 @@ const MAX_AHEAD_MISSES=30;
 // newest known Short ID + 1 is still empty there is nothing to catch up on:
 // retry after a widening interval instead of spending the whole request
 // budget on 30 guaranteed 404s every five minutes.
-const IDLE_BACKOFF_MINUTES=[5,5,15,15,30,30,60];
+const IDLE_BACKOFF_MINUTES=[5,5,15,15,30];
 // After a hit, one or two empty Short IDs end the burst: the next scheduled
 // run probes again immediately, so an order that the provider has not
 // committed yet is picked up on the following tick rather than costing a
 // long walk of guaranteed 404s now.
 const BURST_MISS_LIMIT=2;
+// A Short ID can be absent while a later one exists: an order deleted in the
+// provider, one whose number was assigned and never committed, or a status
+// callback that never arrived. Probing only highest+1 would then never see the
+// order behind the hole. Widen geometrically instead of walking every id:
+// highest+1, +2, +4, +8, +16 and the end of the MAX_AHEAD_MISSES window. A hit
+// anywhere raises the ceiling, and the contiguous scan reads the range on the
+// following runs, so the cursor never steps over an id that was not read.
+const LOOKAHEAD_OFFSETS=[1,2,4,8,16,30];
 const idleBackoffMinutes=streak=>IDLE_BACKOFF_MINUTES[Math.min(IDLE_BACKOFF_MINUTES.length-1,Math.max(0,Math.floor(Number(streak)||0))-1)]||IDLE_BACKOFF_MINUTES[0];
+// Backing off is only safe while webhooks are demonstrably working. A store
+// that has delivered a webhook in the last day has working wiring, so the
+// widening sweep may wait up to 30 minutes. A store that never delivered one
+// has no proven path but the scan, so it keeps sweeping every tick.
+const WEBHOOK_HEALTHY_MS=24*60*60*1000;
+function webhooksHealthy(config={}){
+  const last=Date.parse(text(config.webhookLastReceivedAt));
+  return Number.isFinite(last)&&Date.now()-last<WEBHOOK_HEALTHY_MS;
+}
 
 function parseConfig(row){try{return JSON.parse(row?.config_json||'{}')}catch{return {};}}
 function positiveInt(value){const n=Math.floor(Number(value));return Number.isFinite(n)&&n>0?n:0;}
@@ -173,16 +190,11 @@ async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}
       await patchConfig(env,connection,{easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:'waiting_for_short_id',easyOrdersRecoveryLastRequests:out.requests,easyOrdersRecoveryLastRecovered:0,easyOrdersRecoveryLastError:null});
       return out;
     }
-    // Nothing is known to be missing and the last empty probe asked us to wait:
-    // keep the run cheap (one heartbeat write, no provider request at all).
-    // A webhook that arrives meanwhile clears the backoff, and a gap
-    // (cursor<=highest) always bypasses it.
+    // The cheap probe runs on every tick, so an ordinary new order is still
+    // seen within five minutes. Only the widening sweep waits for the
+    // backoff, and a webhook (or an open gap) clears it.
     const pendingGap=cursor>0&&cursor<=highest,nextProbeAt=text(config.easyOrdersRecoveryNextProbeAt);
-    if(!pendingGap&&nextProbeAt&&Date.parse(nextProbeAt)>Date.now()){
-      out.status='healthy';out.idle=true;out.nextProbeAt=nextProbeAt;
-      await patchConfig(env,connection,{easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:'healthy',easyOrdersRecoveryLastRequests:0,easyOrdersRecoveryLastRecovered:0,easyOrdersRecoveryLastUnchanged:0,easyOrdersRecoveryLastError:null});
-      return out;
-    }
+    const sweepDue=!nextProbeAt||!(Date.parse(nextProbeAt)>Date.now());
     const idleStreak=positiveInt(config.easyOrdersRecoveryIdleStreak);
     let probedAhead=false,foundAhead=false;
     const inspect=async shortId=>{
@@ -239,34 +251,57 @@ async function reconcileConnection(env,connection,{maxRequests,lookback,fetcher}
     }
 
     if(cursor>highest&&out.requests<maxRequests&&!out.rateLimited){
-      // One probe is enough to answer "is there anything new?". Only when it
-      // answers yes do we keep walking to catch a burst of orders, and then
-      // stop again after the first gap.
       probedAhead=true;
-      let probe=highest+1,misses=0;
-      const missLimit=Math.min(MAX_AHEAD_MISSES,BURST_MISS_LIMIT);
-      while(out.requests<maxRequests&&misses<missLimit&&!out.rateLimited){
-        const found=await inspect(probe);
-        if(found.kind==='found'||found.kind==='unchanged'){
-          highest=Math.max(highest,positiveInt(found.shortId)||probe);
-          probe=highest+1;misses=0;foundAhead=true;
-        }else if(found.kind==='missing'||found.kind==='foreign_store'){
-          misses++;probe++;
-          if(!foundAhead)break;
-        }else break;
+      const base=highest+1;
+      let hit=null,hitOffset=0;
+      // Inside the backoff only the immediate successor is read; the wider
+      // offsets that can see behind a hole wait for the next sweep.
+      const offsets=sweepDue?LOOKAHEAD_OFFSETS:[LOOKAHEAD_OFFSETS[0]];
+      for(const offset of offsets){
+        if(offset>MAX_AHEAD_MISSES)break;
+        if(out.requests>=maxRequests||out.rateLimited)break;
+        const probed=await inspect(base+offset-1);
+        if(probed.kind==='found'||probed.kind==='unchanged'){hit=probed;hitOffset=offset;break;}
+        if(probed.kind!=='missing'&&probed.kind!=='foreign_store')break;
       }
-      cursor=highest+1;
+      if(hit){
+        foundAhead=true;
+        highest=Math.max(highest,positiveInt(hit.shortId)||base);
+        // A hit means orders are arriving: walk the immediate successors to
+        // catch the rest of the burst, stopping after BURST_MISS_LIMIT gaps.
+        let probe=highest+1,misses=0;
+        while(out.requests<maxRequests&&misses<BURST_MISS_LIMIT&&!out.rateLimited){
+          const next=await inspect(probe);
+          if(next.kind==='found'||next.kind==='unchanged'){
+            highest=Math.max(highest,positiveInt(next.shortId)||probe);
+            probe=highest+1;misses=0;
+          }else if(next.kind==='missing'||next.kind==='foreign_store'){
+            misses++;probe++;
+          }else break;
+        }
+      }
+      // Never move the cursor past ids that were not read. A hit at
+      // highest+1 (the ordinary case) leaves no unread id behind, so the
+      // cursor advances; a widening hit leaves the range for the contiguous
+      // scan on the following runs.
+      cursor=hit&&hitOffset===1?highest+1:base;
     }
 
     const cumulative=positiveInt(config.easyOrdersRecoveryRecoveredCount)+out.recovered,estimatedRemaining=cursor<=highest?highest-cursor+1:0;
     const status=out.rateLimited?'rate_limited':(estimatedRemaining>0?'catching_up':'healthy');
     const active=foundAhead||out.recovered>0||out.updated>0||out.unchanged>0;
-    const nextIdleStreak=active?0:(probedAhead?idleStreak+1:idleStreak);
+    // Only a sweep that actually ran may push the next sweep further out.
+    const swept=probedAhead&&sweepDue;
+    const nextIdleStreak=active?0:(swept?idleStreak+1:idleStreak);
+    // No webhook for two hours: keep sweeping every tick, because the scan is
+    // then the only thing that can find a new order.
+    const backoffAllowed=webhooksHealthy(config);
     const savedNextProbeAt=out.rateLimited?nextProbeAt
       :active?null
-      :probedAhead?new Date(Date.now()+idleBackoffMinutes(nextIdleStreak)*60000).toISOString()
+      :swept&&backoffAllowed?new Date(Date.now()+idleBackoffMinutes(nextIdleStreak)*60000).toISOString()
+      :swept?null
       :nextProbeAt;
-    out.idleStreak=nextIdleStreak;out.nextProbeAt=savedNextProbeAt||null;
+    out.idleStreak=nextIdleStreak;out.nextProbeAt=savedNextProbeAt||null;out.idle=!sweepDue&&!active;
     const saved=await patchConfig(env,connection,{easyOrdersRecoveryHighestShortId:highest,easyOrdersRecoveryCursor:cursor,easyOrdersRecoveryLastRunAt:now(),easyOrdersRecoveryLastStatus:status,easyOrdersRecoveryLastRequests:out.requests,easyOrdersRecoveryLastRecovered:out.recovered,easyOrdersRecoveryLastUnchanged:out.unchanged,easyOrdersRecoveryIdleStreak:nextIdleStreak,easyOrdersRecoveryNextProbeAt:savedNextProbeAt,easyOrdersRecoveryRecoveredCount:cumulative,easyOrdersRecoveryLastError:null});
     out.highestShortId=positiveInt(saved.easyOrdersRecoveryHighestShortId);out.nextShortId=positiveInt(saved.easyOrdersRecoveryCursor);out.estimatedRemaining=Math.max(0,out.highestShortId-out.nextShortId+1);out.cumulativeRecovered=positiveInt(saved.easyOrdersRecoveryRecoveredCount);out.status=saved.easyOrdersRecoveryLastStatus||status;
     return out;
