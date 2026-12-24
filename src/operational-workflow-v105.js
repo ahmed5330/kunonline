@@ -89,9 +89,10 @@ async function createManualJntOrder({request,env,ctx,delegate,me,url,body}){
   const headers=new Headers(request.headers);headers.set('Content-Type','application/json');headers.delete('content-length');
   const response=await delegate.fetch(new Request(target,{method:'POST',headers,body:JSON.stringify(orderBody)}),env,ctx);
   if(!response.ok)return response;
-  await env.DB.prepare(`UPDATE orders SET jnt_province=?,jnt_city=?,jnt_area=?,jnt_street=?,jnt_province_code=?,jnt_city_code=?,jnt_district_code=?,jnt_country_code=? WHERE id=? AND client_id=?`).bind(province,city,area,street,clean(body.provinceCode,80)||null,clean(body.cityCode,80)||null,clean(body.districtCode,80)||null,clean(body.addressCountryCode,80)||'100000',orderId,clientId).run();
   const data=await response.clone().json().catch(()=>({}));
-  return json({...data,ok:true,id:data.id||data.order?.id||orderId,jntAddress:{province,city,area,street,provinceCode:clean(body.provinceCode,80),cityCode:clean(body.cityCode,80),districtCode:clean(body.districtCode,80),countryCode:clean(body.addressCountryCode,80)||'100000'}},response.status);
+  const persistedOrderId=clean(data.order?.id||data.id||orderId,180);
+  await env.DB.prepare(`UPDATE orders SET jnt_province=?,jnt_city=?,jnt_area=?,jnt_street=?,jnt_province_code=?,jnt_city_code=?,jnt_district_code=?,jnt_country_code=? WHERE id=? AND client_id=?`).bind(province,city,area,street,clean(body.provinceCode,80)||null,clean(body.cityCode,80)||null,clean(body.districtCode,80)||null,clean(body.addressCountryCode,80)||'100000',persistedOrderId,clientId).run();
+  return json({...data,ok:true,id:persistedOrderId,jntAddress:{province,city,area,street,provinceCode:clean(body.provinceCode,80),cityCode:clean(body.cityCode,80),districtCode:clean(body.districtCode,80),countryCode:clean(body.addressCountryCode,80)||'100000'}},response.status);
 }
 async function enrichOrderDetails(request,env,ctx,delegate,url,me){
   const response=await delegate.fetch(request,env,ctx);if(!response.ok)return response;

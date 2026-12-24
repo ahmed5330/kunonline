@@ -72,7 +72,7 @@ function buildShipment(row,body={}){
   return {...body,
     orderId:row.id,orderRef:row.ref||row.id,customerOrderNo:clean(body.customerOrderNo||row.ref||row.id,120),
     receiverName:clean(body.receiverName||row.name,220),receiverPhone:clean(body.receiverPhone||row.phone,80),province:clean(body.province||row.gov,160),street:clean(body.street||row.address,900),
-    itemName:clean(body.itemName||row.product,500),quantity:body.quantity??row.qty,codAmount:body.codAmount??row.total,currency:clean(body.currency||'EGP',12),storeId:row.store_id||null
+    itemName:clean(body.itemName||row.product,500),quantity:body.quantity??row.qty,codAmount:body.codAmount??(parseArray(row.history).some(e=>e&&typeof e==='object'&&e.paymentStatus==='paid')?0:row.total),currency:clean(body.currency||'EGP',12),storeId:row.store_id||null
   };
 }
 

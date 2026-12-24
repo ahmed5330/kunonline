@@ -324,7 +324,7 @@ async function createAdjustmentUnits(env,{clientId,storeId,productId,variantId=n
 
 function mutationPath(path,method){
   if(['POST','PUT','PATCH','DELETE'].includes(method)&&(/^\/api\/products\/[^/]+\/(?:stock(?:\/add)?|variants)$/.test(path)||/^\/api\/variants\/[^/]+(?:\/stock\/add)?$/.test(path)||method==='DELETE'&&/^\/api\/products\/[^/]+$/.test(path)))return 'legacy_stock_preflight';
-  if(['POST','PATCH'].includes(method)&&(/^\/api\/customer-service\/orders\/[^/]+\/state$/.test(path)||/^\/api\/orders\/[^/]+$/.test(path)))return 'order_preflight';
+  if(method==='PATCH'&&(/^\/api\/customer-service\/orders\/[^/]+\/state$/.test(path)||/^\/api\/orders\/[^/]+$/.test(path)))return 'order_preflight';
   if(method==='POST'&&path==='/api/inventory/stock-adjust')return 'stock_adjust';
   if(method==='POST'&&path==='/api/inventory/batches')return 'batch_create';
   if(method==='POST'&&path==='/api/products')return 'product_create';
