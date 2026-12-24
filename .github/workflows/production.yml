@@ -160,8 +160,12 @@ jobs:
         id: deploy_worker
         run: |
           set -euo pipefail
+          set +e
           output="$(npx wrangler deploy --config wrangler.production.toml --keep-vars --message "Production candidate $GITHUB_SHA" 2>&1)"
+          status=$?
+          set -e
           printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
           version="$(printf '%s\n' "$output" | sed -nE 's/.*Current Version ID: ([0-9a-f-]{36}).*/\1/p' | tail -1)"
           test -n "$version"
           echo "version_id=$version" >> "$GITHUB_OUTPUT"
