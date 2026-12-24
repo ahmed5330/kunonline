@@ -69,12 +69,18 @@ object NativeSectionsApi {
         return post(context, "/api/jt/shipments/${enc(orderId)}/print$query", body)
     }
 
-    fun finance(context: Context): Map<String, NativeSectionResult> = linkedMapOf(
-        "dashboard" to get(context, "/api/dashboard", scoped = true),
-        "overview" to get(context, "/api/accounting/overview", scoped = true),
-        "entries" to get(context, "/api/accounting/entries?limit=60", scoped = true),
-        "collected" to get(context, "/api/accounting/collected-profit", scoped = true)
-    )
+    fun finance(context: Context, fromDate: String = "", toDate: String = ""): Map<String, NativeSectionResult> {
+        val today = LocalDate.now(ZoneId.of("Africa/Cairo"))
+        val resolvedFrom = fromDate.ifBlank { today.withDayOfMonth(1).toString() }
+        val resolvedTo = toDate.ifBlank { today.toString() }
+        val dates = "from=${enc(resolvedFrom)}&to=${enc(resolvedTo)}"
+        return linkedMapOf(
+            "dashboard" to get(context, "/api/dashboard?$dates", scoped = true),
+            "overview" to get(context, "/api/accounting/overview?$dates", scoped = true),
+            "entries" to get(context, "/api/accounting/entries?limit=60&$dates", scoped = true),
+            "collected" to get(context, "/api/accounting/collected-profit?$dates", scoped = true)
+        )
+    }
 
     // Fetch independent accounting resources concurrently, with one verified tenant/store scope.
     // The backend defaults to *today* when from/to are omitted, so always send a range.
