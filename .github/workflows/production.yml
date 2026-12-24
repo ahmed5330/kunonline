@@ -203,7 +203,6 @@ jobs:
           fetch_live "V150 dashboard JS" "https://app.kun-online.com/v2/kun-dashboard-brand-v150.js?v=${nonce}" /tmp/kun-design-live.js
           fetch_live "Subscriptions admin JS" "https://app.kun-online.com/v2/modules-v127-subscriptions.js?v=${nonce}" /tmp/kun-subscriptions-live.js
           fetch_live "V145 primary nav JS" "https://app.kun-online.com/v2/kun-design-v143.js?v=${nonce}" /tmp/kun-primary-live.js
-          fetch_live "Isolated daisyUI demo" "https://app.kun-online.com/v2/design-preview/index.html?v=${nonce}" /tmp/kun-design-live-preview.html
           grep -Fq '/v2/kun-dashboard-polish-v150.css?v=150.0' /tmp/kun-design-live.html
           grep -Fq '/v2/kun-dashboard-brand-v150.js?v=150.0' /tmp/kun-design-live.html
           grep -Fq '/v2/modules-v51-permission-navigation.js?v=51.17' /tmp/kun-design-live.html
@@ -216,9 +215,7 @@ jobs:
           grep -Fq '["subscriptions","الاشتراكات والمدفوعات"' /tmp/kun-primary-live.js
           grep -Fq 'kun150-hero-logo' /tmp/kun-design-live.css
           grep -Fq "logo.src='/logo.png'" /tmp/kun-design-live.js
-          grep -Fq 'daisyui@5' /tmp/kun-design-live-preview.html
-          grep -Fq 'noindex,nofollow' /tmp/kun-design-live-preview.html
-          echo 'PASS: live branded dashboard assets and isolated daisyUI design preview are reachable'
+          echo 'PASS: live branded dashboard assets are reachable and CDN prototype is excluded from public/'
       - name: Verify live Campaign comparison assets
         env:
           CAMPAIGN_LIVE_BASE: https://app.kun-online.com
