@@ -8,7 +8,7 @@ import {reconcileMonthlyShippingTotals} from '../src/production-finance-presenta
 const db=new DatabaseSync(':memory:');
 db.exec(`
  CREATE TABLE stores(id TEXT PRIMARY KEY,client_id TEXT,currency TEXT);
- CREATE TABLE orders(id TEXT PRIMARY KEY,client_id TEXT,store_id TEXT,date TEXT,created_at TEXT,state TEXT,total REAL,product_cost REAL,shipping_cost REAL,other_cost REAL,gov TEXT,source TEXT,customer_id TEXT,product_id TEXT,qty REAL);
+ CREATE TABLE orders(id TEXT PRIMARY KEY,client_id TEXT,store_id TEXT,date TEXT,created_at TEXT,state TEXT,total REAL,unit_price REAL DEFAULT 0,discount_amount REAL DEFAULT 0,refund_amount REAL DEFAULT 0,customer_shipping_charge REAL DEFAULT 0,product_cost REAL,shipping_cost REAL,other_cost REAL,gov TEXT,source TEXT,customer_id TEXT,product_id TEXT,qty REAL);
  CREATE TABLE order_duplicate_links(duplicate_order_id TEXT PRIMARY KEY,canonical_order_id TEXT);
  CREATE TABLE transactions(id TEXT PRIMARY KEY,client_id TEXT,store_id TEXT,type TEXT,date TEXT,created_at TEXT,category TEXT,amount REAL,note TEXT);
  CREATE TABLE order_billing(order_id TEXT PRIMARY KEY,client_id TEXT,fee REAL,status TEXT);
@@ -30,7 +30,7 @@ for(const [id,client,store,state,total,cost,source,customer] of [
  ['MANUAL','client','store','collected',300,80,'manual','C2'],
  ['OTHER','other','store2','confirmed',2000,200,'manual','C3']
 ]){
- run('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,client,store,day,day+'T09:00:00Z',state,total,cost,0,0,'القاهرة',source,customer,null,1);
+ run('INSERT INTO orders (id,client_id,store_id,date,created_at,state,total,product_cost,shipping_cost,other_cost,gov,source,customer_id,product_id,qty) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,client,store,day,day+'T09:00:00Z',state,total,cost,0,0,'القاهرة',source,customer,null,1);
 }
 run('INSERT INTO order_duplicate_links VALUES(?,?)','DUP','CANON');
 run('INSERT INTO marketing_campaigns VALUES(?,?,?,?,?,?,?,?,?,?,?)','CAM','client','store','meta','META-1','Campaign','sales','active','EGP',100,day);

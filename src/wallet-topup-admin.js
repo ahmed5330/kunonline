@@ -81,6 +81,9 @@ export async function approveTopup(env,topupId,actor,note='',options={}){
   }
 
   const account=await ensureWalletAccount(env,row.client_id),logId=rid('WLG'),ts=now(),key=`topup:${topupId}`;
+  if(row.currency&&account.currency&&String(row.currency).trim().toUpperCase()!==String(account.currency).trim().toUpperCase()){
+    throw Object.assign(new Error(`عملة طلب الشحن (${row.currency}) لا تطابق عملة المحفظة (${account.currency})`),{status:400,code:'TOPUP_CURRENCY_MISMATCH'});
+  }
   const metadata={
     senderPhone:row.sender_phone,
     transferMethod:row.transfer_method,

@@ -9,6 +9,6 @@ export async function walletSnapshot(env,clientId){
 }
 
 export async function listWalletLog(env,clientId,limit=100){
-  const {results=[]}=await env.DB.prepare('SELECT * FROM wallet_log WHERE client_id=? ORDER BY created_at DESC LIMIT ?').bind(clientId,Math.max(1,Math.min(500,Number(limit)||100))).all();
+  const {results=[]}=await env.DB.prepare('SELECT * FROM wallet_log WHERE client_id=? ORDER BY rowid DESC LIMIT ?').bind(clientId,Math.max(1,Math.min(500,Number(limit)||100))).all();
   return results;
 }

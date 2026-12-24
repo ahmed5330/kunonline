@@ -104,7 +104,9 @@ assert.equal(report.finance.expenseBreakdown.admin,0,'unpaid wallet obligations 
 assert.equal(report.overview.activeProductCost,200);
 assert.equal(report.overview.expectedProfit,375,'600-200 COGS-20 direct shipping-5 other, before overhead');
 assert.equal(report.overview.expectedProfitPerActiveOrder,375);
-assert.equal(report.finance.netProfit,405,'850 revenue - 290 COGS - 100 ads - 30 rent - 20 ship - 5 order costs');
+assert.equal(report.overview.pendingPipelineRevenue,250,'unconfirmed pending order is tracked in pipeline, not recognized revenue');
+assert.equal(report.finance.revenue,600,'recognized revenue excludes unconfirmed pending leads');
+assert.equal(report.finance.netProfit,245,'600 confirmed revenue - 200 COGS - 100 ads - 30 rent - 20 ship - 5 order costs');
 console.log('Financial reconciliation SQL QA PASS: settlement dates, actual COD, duplicate fees, COGS, pending wallets, ad-spend chart');
 // Legacy blank dates must agree across accounting and collected-profit reports.
 const dates={clientId:'dates-client',storeId:'dates-store',from:'2026-10-28',to:'2026-10-28'};
@@ -142,7 +144,7 @@ assert.equal((await accountingOverview(env,dates)).manualExpenses,30,'explicit t
 assert.equal((await accountingOverview(env,{...dates,storeId:'other-store'})).collectedRevenue,0,'other store never receives these collections');
 assert.equal((await accountingOverview(env,{...dates,clientId:'other-client'})).manualExpenses,0,'other client never receives these expenses');
 console.log('Blank-date financial SQL PASS: accounting, COD, profit, fees, explicit-date precedence and store/client isolation.');
-for(const field of ['shipping_cost','other_cost','gov','source','customer_id','product_id','qty'])db.exec(`ALTER TABLE orders ADD COLUMN ${field}`);
+for(const field of ['unit_price','discount_amount','refund_amount','customer_shipping_charge','shipping_cost','other_cost','gov','source','customer_id','product_id','qty'])db.exec(`ALTER TABLE orders ADD COLUMN ${field}`);
 const actualQueries=file=>[...readFileSync(new URL('../src/'+file,import.meta.url),'utf8').matchAll(/env\.DB\.prepare\(`(SELECT[\s\S]*?)`\)/g)].map(m=>m[1]);
 const binds=['dates-client','dates-store','2026-10-28','2026-10-28'];
 const dashboardQueries=actualQueries('dashboard-intelligence.js').filter(q=>q.includes('FROM orders WHERE'));
