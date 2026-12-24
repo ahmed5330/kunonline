@@ -121,7 +121,7 @@ async function ingestThroughCanonicalWebhook(env,connection,secrets,order){
   // Reconciliation is a gap-filler, not a provider-side overwrite operation.
   // Even if a webhook or a staff action wins the race, preserve all existing
   // state, notes, call history, shipping and financial fields.
-  return handleEasyOrdersWebhook(request,env,{connectionId:connection.id,routeToken,createOnly:true});
+  return handleEasyOrdersWebhook(request,env,{connectionId:connection.id,routeToken,createOnly:true,trustedInternalRecovery:true});
 }
 
 async function bootstrapFromLastWebhook(env,connection,{apiKey,fetcher,lookback,onRequest=()=>{}}){

@@ -1,6 +1,6 @@
 import commerceV30 from './index-commerce-v30.js';
 import {requirePermission,resolveTenant} from './access-control.js';
-import {resolveStoreScope} from './store-scope.js';
+import {assertClientAccess,resolveStoreScope} from './store-scope.js';
 import {easyOrdersWebhookPath} from './commerce-order-sync.js';
 import {mutateEasyOrdersConfig} from './easyorders-connection-config.js';
 import {readConnectionSecrets} from './integration-provider-validation.js';
@@ -79,6 +79,7 @@ async function patchHealth(env,connection,{status,code,httpStatus,orderId,extern
 
 async function diagnostics(request,env,ctx){
   const me=await currentUser(request,env,ctx),url=new URL(request.url),clientId=resolveTenant(me,url.searchParams.get('clientId'));requirePermission(me,'orders','read');
+  await assertClientAccess(env,me,clientId,{write:false});
   const requestedStore=text(url.searchParams.get('storeId'));
   const {results=[]}=await env.DB.prepare("SELECT * FROM store_connections WHERE client_id=? AND provider='easyorders' ORDER BY updated_at DESC").bind(clientId).all();
   let row=results[0]||null;if(requestedStore)row=results.find(x=>text(parseConfig(x).kunStoreId)===requestedStore)||row;

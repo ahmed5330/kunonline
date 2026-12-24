@@ -1,5 +1,6 @@
 import commerceV18 from './index-commerce-v18.js';
 import {requirePermission} from './access-control.js';
+import {assertClientAccess} from './store-scope.js';
 import {providerById} from './provider-registry.js';
 import {readConnectionSecrets,validateProviderConnection} from './integration-provider-validation.js';
 
@@ -32,6 +33,7 @@ async function fetchV19(request,env,ctx){
     if(!x||method!=='POST')return commerceV18.fetch(request,env,ctx);
     const m=await me(request,env,ctx);requirePermission(m,'integrations','write');
     const b=await request.json().catch(()=>({})),clientId=tenant(m,b.clientId||u.searchParams.get('clientId')||(m.role==='client'?m.clientId:null)),connectionId=decodeURIComponent(x[1]);
+    await assertClientAccess(env,m,clientId,{write:true});
     const connection=await env.DB.prepare('SELECT * FROM store_connections WHERE id=? AND client_id=?').bind(connectionId,clientId).first();if(!connection)return json({error:'التكامل غير موجود'},404);
     const provider=providerById(connection.provider);if(!provider)return json({error:'Provider غير مدعوم'},400);
     const {results:secretRows=[]}=await env.DB.prepare('SELECT secret_name FROM integration_secrets WHERE client_id=? AND connection_id=?').bind(clientId,connectionId).all();

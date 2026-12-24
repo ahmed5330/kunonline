@@ -31,7 +31,7 @@ for(const [id,clientId,storeId] of [['CON-A','TENANT-A','STORE-A'],['CON-B','TEN
   db.prepare('INSERT INTO stores VALUES (?,?,?,?,?)').run(storeId,clientId,'active',1,now);
 }
 let race=null,forcedConflicts=0,insertRaceId=null;
-const env={APP_ENV:'preview',SESSION_SECRET:'SYNTHETIC_TEST_ROUTE_SECRET_ONLY',DB:{
+const env={APP_ENV:'preview',SESSION_SECRET:'SYNTHETIC_TEST_ROUTE_SECRET_ONLY',EASYORDERS_WEBHOOK_SECRET:'SYNTHETIC_EO_SECRET',DB:{
   prepare(sql){
     return {bind(...params){return {
       async first(){return db.prepare(sql).get(...params)||null;},
@@ -106,7 +106,7 @@ try{
   const post=async(id,data)=>{
     const conn=connection(id),path=await easyOrdersWebhookPath(env,conn);
     return handleEasyOrdersWebhook(new Request('https://qa.invalid'+path,{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)
+      method:'POST',headers:{'Content-Type':'application/json',secret:'SYNTHETIC_EO_SECRET'},body:JSON.stringify(data)
     }),env,{connectionId:id,routeToken:path.split('/').at(-1)});
   };
   const a=await post('CON-A',p);assert.equal(a.ok,true);

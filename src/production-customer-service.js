@@ -141,6 +141,17 @@ export async function handleProductionCustomerService({request,env,ctx,delegate}
     if(action==='history'&&method==='GET')return json({ok:true,order:mapOrder(row)});
     if(action==='state'&&method==='PATCH'){
       const state=clean(body.state);if(!STATES.includes(state))return json({error:'حالة الأوردر غير معروفة',code:'ORDER_STATE_INVALID'},400);
+      // A generic status PATCH is not evidence that the carrier accepted a shipment.
+      // Use the authenticated J&T queue + official print workflow, which records
+      // the AWB and only then commits the shipped state.
+      if(state==='shipped')return json({error:'لنقل الأوردر إلى جاري الشحن استخدم إرسال J&T وطباعة البوليصة الرسمية',code:'JT_OFFICIAL_HANDOFF_REQUIRED'},409);
+      if(me.role==='support'&&['signed','collected','returned'].includes(state))
+        return json({error:'دور خدمة العملاء لا يملك صلاحية تحويل الطلب إلى تم التسليم أو التحصيل أو المرتجع',code:'CS_POST_SHIPPING_STATE_DENIED'},403);
+      if(state==='cancelled'&&!['pending','new','contacting','no_answer','confirmed','preparing','deferred'].includes(String(row.state||'')))
+        return json({error:'لا يمكن إلغاء الطلب بهذه الطريقة بعد الشحن أو التحصيل؛ استخدم إجراءات الشحن والمرتجعات',code:'ORDER_CANCEL_NOT_ALLOWED'},409);
+      const claimOwner=clean(row.contact_claim_user_id),actorId=clean(me.uid||me.id||me.email||`${me.role}:${me.clientId||''}`);
+      if(claimOwner&&!['confirmed','no_answer','cancelled'].includes(state))return json({error:'الطلب محجوز في جاري التواصل حتى تم التأكيد أو العميل لا يرد أو العميل لغى',code:'CONTACT_DECISION_REQUIRED'},409);
+      if(claimOwner&&claimOwner!==actorId&&me.role!=='admin')return json({error:'الطلب جارٍ التواصل معه بواسطة موظف آخر',code:'CONTACT_OWNED_BY_OTHER'},409);
       const deferUntil=state==='deferred'?clean(body.deferUntil):null;if(state==='deferred'&&!/^\d{4}-\d{2}-\d{2}$/.test(deferUntil))return json({error:'حدد تاريخ التأجيل',code:'DEFER_DATE_REQUIRED'},400);
       const history=arr(row.history);history.push({type:'state',state,at:stamp,by:actor,byName:actor,byUserId:me.uid||null});
       await env.DB.prepare('UPDATE orders SET state=?, checkpoint=?, defer_until=?, history=? WHERE id=? AND client_id=?').bind(state,LABELS[state]||state,deferUntil,JSON.stringify(history),orderId,clientId).run();

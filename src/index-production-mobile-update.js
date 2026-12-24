@@ -120,6 +120,14 @@ async function websiteWithDirectAndroidDownload(request,env){
   const headers=new Headers(asset.headers);
   headers.set('Content-Type','text/html; charset=utf-8');
   headers.set('Cache-Control','no-cache, no-store, must-revalidate');
+  headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests");
+  headers.set('X-Content-Type-Options','nosniff');
+  headers.set('X-Frame-Options','DENY');
+  headers.set('Referrer-Policy','strict-origin-when-cross-origin');
+  headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()');
+  headers.set('Cross-Origin-Opener-Policy','same-origin');
+  headers.set('Cross-Origin-Resource-Policy','same-origin');
+  headers.set('Strict-Transport-Security','max-age=31536000; includeSubDomains');
   headers.set('X-Kun-Canonical-App','v2');
   headers.set('X-Kun-Data-Source','preview');
   headers.delete('Content-Length');

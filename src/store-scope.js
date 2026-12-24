@@ -27,6 +27,20 @@ export async function resolveStoreScope(env, me, clientId, storeId, options = {}
   if (write && access.role === 'viewer') throw Object.assign(new Error('صلاحية الفرع للعرض فقط'), {status: 403, code: 'STORE_READ_ONLY'});
   return { clientId, storeId: access.store_id, storeRole: access.role || 'member', unrestricted: false };
 }
+export async function assertClientAccess(env, me, clientId, options = {}) {
+  const write = options.write === true;
+  if (!me?.role) throw Object.assign(new Error('محتاج تسجّل دخول'), { status: 401, code: 'AUTH_REQUIRED' });
+  if (!clientId) throw Object.assign(new Error('محتاج clientId'), { status: 400, code: 'CLIENT_ID_REQUIRED' });
+  if (me.role === 'admin' && !me.clientId) return { clientId: String(clientId), allStores: true, storeIds: [] };
+  if (me.role === 'admin' || me.role === 'client') {
+    if (me.clientId && String(me.clientId) !== String(clientId)) throw Object.assign(new Error('مش مسموح الوصول لبيانات حساب آخر'), { status: 403, code: 'TENANT_ISOLATION' });
+    return { clientId: String(clientId), allStores: true, storeIds: [] };
+  }
+  const { results = [] } = await env.DB.prepare(`SELECT a.store_id,a.role FROM user_store_access a JOIN stores s ON s.id=a.store_id AND s.client_id=a.client_id WHERE a.user_id=? AND a.client_id=? AND s.status='active'`).bind(me.uid, clientId).all();
+  if (!results.length) throw Object.assign(new Error('مش مسموح الوصول لبيانات حساب آخر'), { status: 403, code: 'TENANT_ISOLATION' });
+  if (write && !results.some(r => r.role !== 'viewer')) throw Object.assign(new Error('صلاحية الفرع للعرض فقط'), { status: 403, code: 'STORE_READ_ONLY' });
+  return { clientId: String(clientId), allStores: false, storeIds: results.map(r => String(r.store_id)) };
+}
 export async function listMyStores(env, me, clientId) {
   if (!me?.role) throw Object.assign(new Error('محتاج تسجّل دخول'), { status: 401 });
   if (me.clientId && String(me.clientId) !== String(clientId)) throw Object.assign(new Error('مش مسموح الوصول لبيانات حساب آخر'), { status: 403, code: 'TENANT_ISOLATION' });

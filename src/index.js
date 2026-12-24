@@ -154,6 +154,7 @@ function normalizePhone(raw) {
 const ROLES = {
   admin:      { label:'مدير',          perms:['orders','orders_delete','entries','finance','clients','users','settings','products','inventory','customers','procurement','marketing'] },
   ops:        { label:'تشغيل وشحن',    perms:['orders','entries','products','inventory','customers','procurement','marketing'] },
+  marketing:  { label:'تسويق',         perms:['marketing','orders_view','customers','products','inventory'] },
   support:    { label:'خدمة عملاء',    perms:['orders','customers'] },
   accountant: { label:'محاسب',         perms:['finance','orders_view'] },
   viewer:     { label:'مشاهدة فقط',    perms:['orders_view'] },
@@ -175,6 +176,11 @@ const findUserByEmail = (env, email) =>
 async function countUsers(env) {
   const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
   return (r && r.n) || 0;
+}
+
+async function passwordVersion(hash) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(hash || '')));
+  return Array.from(new Uint8Array(d), x => x.toString(16).padStart(2, '0')).join('').slice(0, 16);
 }
 
 async function makeSession(payload, secret) {
@@ -644,25 +650,37 @@ async function fetchTracking(env, awbs) {
 /** استيراد تتبع J&T — مشتركة بين شاشة الإدارة والإيجنت.
     كل صف ممكن يجيب clientId بتاعه هو (لو المصدر بيفلتر حسب Sender Name)،
     أو يرجع لعميل واحد ثابت جاي من الطلب نفسه */
-async function runTrackingImport(env, rows) {
+async function runTrackingImport(env, rows, scope = {}) {
   let matched = 0, collected = 0, signedCount = 0, byRef = 0, returnedCount = 0;
   const unmatched = [];
+  const scopeClientId = scope.clientId ? String(scope.clientId) : null;
+  const scopeStoreId = scope.storeId ? String(scope.storeId) : null;
+  const terminalStates = new Set(['collected', 'returned', 'cancelled']);
   for (const r of rows) {
     const awb = String(r.awb || '').trim();
     const ref = String(r.ref || '').trim();
     if (!awb && !ref) continue;
+    const rowClientId = scopeClientId || (r.clientId ? String(r.clientId) : null);
 
-    let o = awb ? await env.DB.prepare(
-      'SELECT id, state, other_cost, awb FROM orders WHERE awb = ?'
-    ).bind(awb).first() : null;
+    let o = null;
+    if (awb) {
+      if (rowClientId && scopeStoreId) {
+        o = await env.DB.prepare('SELECT id, state, other_cost, awb, client_id, store_id FROM orders WHERE awb = ? AND client_id = ? AND store_id = ?').bind(awb, rowClientId, scopeStoreId).first();
+      } else if (rowClientId) {
+        o = await env.DB.prepare('SELECT id, state, other_cost, awb, client_id, store_id FROM orders WHERE awb = ? AND client_id = ?').bind(awb, rowClientId).first();
+      } else {
+        o = await env.DB.prepare('SELECT id, state, other_cost, awb, client_id, store_id FROM orders WHERE awb = ?').bind(awb).first();
+      }
+    }
 
-    if (!o && ref && r.clientId) {
-      o = await env.DB.prepare(
-        'SELECT id, state, other_cost, awb FROM orders WHERE ref = ? AND client_id = ?'
-      ).bind(ref, r.clientId).first();
+    if (!o && ref && rowClientId) {
+      o = scopeStoreId
+        ? await env.DB.prepare('SELECT id, state, other_cost, awb, client_id, store_id FROM orders WHERE ref = ? AND client_id = ? AND store_id = ?').bind(ref, rowClientId, scopeStoreId).first()
+        : await env.DB.prepare('SELECT id, state, other_cost, awb, client_id, store_id FROM orders WHERE ref = ? AND client_id = ?').bind(ref, rowClientId).first();
       if (o) byRef++;
     }
     if (!o) { unmatched.push(awb || ('طلب ' + ref)); continue; }
+    if (terminalStates.has(String(o.state || ''))) continue;
 
     const st = r.state && ORDER_STATES.includes(r.state) ? r.state : mapJTStatus(r.status);
     const num = v => (v === undefined || v === null || v === '') ? null : Number(v);
@@ -1135,7 +1153,7 @@ async function handleApi(request, env, url, path) {
     const payload = user.role === 'client'
       ? { role: 'client', clientId: user.client_id, email: user.email, uid: user.id }
       : { role: 'admin', email: user.email, uid: user.id };
-    const token = await makeSession(payload, secret);
+    const token = await makeSession({ ...payload, pwv: await passwordVersion(user.password) }, secret);
     return json(payload, 200, {
       'Set-Cookie': `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${WEEK}`
     });
@@ -1162,6 +1180,16 @@ async function handleApi(request, env, url, path) {
     : await findUserByEmail(env, session.email || '');
   if (!user || user.status !== 'active') {
     return json({ error: 'الحساب مش نشط. سجّل دخول تاني.' }, 401, {
+      'Set-Cookie': `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
+    });
+  }
+  if (session.pwv && !safeEqual(session.pwv, await passwordVersion(user.password))) {
+    if (path === '/api/me') {
+      return json({ role: null, needsSetup: false }, 200, {
+        'Set-Cookie': `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
+      });
+    }
+    return json({ error: 'انتهت صلاحية الجلسة بعد تغيير كلمة المرور. سجّل دخول تاني.' }, 401, {
       'Set-Cookie': `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
     });
   }
@@ -1206,26 +1234,18 @@ async function handleApi(request, env, url, path) {
     return scoped ? json(scoped) : json({ error: 'الحساب مش موجود' }, 404);
   }
 
-  /* حفظ البيانات — الإدارة بس */
+  /* حفظ البيانات — إدارة المنصة فقط */
   if (path === '/api/state' && request.method === 'PUT') {
+    if (!(user.role === 'admin' && !me.clientId && can(user, 'settings'))) {
+      return json({ error: 'مش مسموح' }, 403);
+    }
     const body = await request.json();
     delete body.orders; delete body.roles; delete body.products;
     (body.clients || []).forEach(c => { delete c.password; delete c.code; });
 
-    if (can(user, 'settings')) {           /* المدير بيحفظ كل حاجة */
-      const current = await loadState(env);
-      preserveUntouchedSecrets(body, current);
-      await saveState(env, body);
-      return json({ ok: true });
-    }
-    /* غير المدير بيعدّل الأجزاء المسموح له بيها بس — والباقي بيفضل زي ما هو */
     const current = await loadState(env);
-    if (can(user, 'entries')) current.entries = body.entries || current.entries;
-    if (can(user, 'finance')) current.funding = body.funding || current.funding;
-    if (!can(user, 'entries') && !can(user, 'finance')) {
-      return json({ error: 'مش مسموح' }, 403);
-    }
-    await saveState(env, current);
+    preserveUntouchedSecrets(body, current);
+    await saveState(env, body);
     return json({ ok: true });
   }
 
@@ -1545,7 +1565,10 @@ async function handleApi(request, env, url, path) {
     if (request.method === 'POST') {
       const b = await request.json().catch(() => ({}));
       const mail = String(b.email || '').trim().toLowerCase();
-      const role = ROLES[b.role] ? b.role : 'client';
+      if (b.role !== undefined && b.role !== null && b.role !== '' && !ROLES[b.role]) {
+        return json({ error: 'الدور الوظيفي غير معروف' }, 400);
+      }
+      const role = b.role ? b.role : 'client';
       const assignedClientId = b.clientId || me.clientId || null;
       if (!mail.includes('@')) return json({ error: 'اكتب إيميل صحيح' }, 400);
       if (role === 'client' && !assignedClientId) return json({ error: 'اختار المتجر أو الحساب أولًا' }, 400);
@@ -1557,6 +1580,9 @@ async function handleApi(request, env, url, path) {
       let target = (role === 'client' && assignedClientId)
         ? await env.DB.prepare("SELECT * FROM users WHERE client_id = ? AND role = 'client'").bind(assignedClientId).first()
         : (b.id ? await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(b.id).first() : null);
+      if (target && me.clientId && target.client_id !== me.clientId) {
+        return json({ error: 'الحساب مش موجود' }, 404);
+      }
 
       const byEmail = await findUserByEmail(env, mail);
 
@@ -1628,12 +1654,18 @@ async function handleApi(request, env, url, path) {
       if (!b.name) return json({ error: 'اسم المنتج مطلوب' }, 400);
       const storeId = activeStoreId || b.storeId || await defaultStoreId(env, clientId);
       const id = b.id || 'P-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+      if (b.id) {
+        const existingProd = await env.DB.prepare('SELECT client_id, store_id FROM products WHERE id = ?').bind(id).first();
+        if (existingProd && String(existingProd.client_id) !== String(clientId)) return json({ error: 'مش مسموح' }, 403);
+        if (existingProd && activeStoreId && existingProd.store_id && existingProd.store_id !== activeStoreId) return json({ error: 'المنتج غير موجود في هذا الفرع' }, 404);
+      }
       await env.DB.prepare(
         `INSERT INTO products (${PRODUCT_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            store_id=excluded.store_id, name=excluded.name, sku=excluded.sku, category=excluded.category, price=excluded.price,
            cost=excluded.cost, active=excluded.active,
-           stock=excluded.stock, low_stock_threshold=excluded.low_stock_threshold`
+           stock=excluded.stock, low_stock_threshold=excluded.low_stock_threshold
+         WHERE products.client_id = excluded.client_id`
       ).bind(id, clientId, storeId, b.name, b.sku || '', b.category || '', Number(b.price) || 0, Number(b.cost) || 0,
         b.active === false ? 0 : 1, Math.max(0, Number(b.stock) || 0),
         Math.max(0, Number(b.lowStockThreshold) || 5), new Date().toISOString()).run();
@@ -1765,9 +1797,15 @@ async function handleApi(request, env, url, path) {
       if (!b.name || !String(b.name).trim()) return json({ error: 'اسم المورد مطلوب' }, 400);
       const storeId = activeStoreId || b.storeId || await defaultStoreId(env, clientId);
       const id = b.id || 'SUP-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+      if (b.id) {
+        const existingSup = await env.DB.prepare('SELECT client_id, store_id FROM suppliers WHERE id = ?').bind(id).first();
+        if (existingSup && String(existingSup.client_id) !== String(clientId)) return json({ error: 'مش مسموح' }, 403);
+        if (existingSup && activeStoreId && existingSup.store_id && existingSup.store_id !== activeStoreId) return json({ error: 'المورد غير موجود في هذا الفرع' }, 404);
+      }
       await env.DB.prepare(
         `INSERT INTO suppliers (id, client_id, store_id, name, phone, note, active, created_at) VALUES (?,?,?,?,?,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET store_id=excluded.store_id,name=excluded.name, phone=excluded.phone, note=excluded.note, active=excluded.active`
+         ON CONFLICT(id) DO UPDATE SET store_id=excluded.store_id,name=excluded.name, phone=excluded.phone, note=excluded.note, active=excluded.active
+         WHERE suppliers.client_id = excluded.client_id`
       ).bind(id, clientId, storeId, String(b.name).trim(), String(b.phone || '').trim(), String(b.note || '').trim(),
         b.active === false ? 0 : 1, new Date().toISOString()).run();
       return json({ ok: true, id });
@@ -1892,11 +1930,17 @@ async function handleApi(request, env, url, path) {
       if (type === 'percent' && value > 100) return json({ error: 'نسبة الخصم ما تزيدش عن ١٠٠٪' }, 400);
       const storeId = activeStoreId || b.storeId || await defaultStoreId(env, clientId);
       const id = b.id || 'CPN-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+      if (b.id) {
+        const existingCpn = await env.DB.prepare('SELECT client_id, store_id FROM coupons WHERE id = ?').bind(id).first();
+        if (existingCpn && String(existingCpn.client_id) !== String(clientId)) return json({ error: 'مش مسموح' }, 403);
+        if (existingCpn && activeStoreId && existingCpn.store_id && existingCpn.store_id !== activeStoreId) return json({ error: 'الكوبون غير موجود في هذا الفرع' }, 404);
+      }
       try {
         await env.DB.prepare(
           `INSERT INTO coupons (id, client_id, store_id, code, type, value, active, expires_at, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET store_id=excluded.store_id,code=excluded.code, type=excluded.type, value=excluded.value,
-             active=excluded.active, expires_at=excluded.expires_at, note=excluded.note`
+             active=excluded.active, expires_at=excluded.expires_at, note=excluded.note
+           WHERE coupons.client_id = excluded.client_id`
         ).bind(id, clientId, storeId, code, type, value, b.active === false ? 0 : 1,
           b.expiresAt || null, String(b.note || '').trim(), new Date().toISOString()).run();
       } catch (e) {
@@ -1954,10 +1998,17 @@ async function handleApi(request, env, url, path) {
       const b = await request.json().catch(() => ({}));
       if (!b.name || !String(b.name).trim()) return json({ error: 'اسم المتغير مطلوب (مثلاً: أحمر — مقاس L)' }, 400);
       const id = b.id || 'VAR-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+      if (b.id) {
+        const existingVar = await env.DB.prepare('SELECT client_id, product_id FROM product_variants WHERE id = ?').bind(id).first();
+        if (existingVar && (String(existingVar.client_id) !== String(prod.client_id) || String(existingVar.product_id) !== String(pid))) {
+          return json({ error: 'مش مسموح' }, 403);
+        }
+      }
       await env.DB.prepare(
         `INSERT INTO product_variants (id, product_id, client_id, store_id, name, sku, stock, price, active, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET store_id=excluded.store_id,name=excluded.name, sku=excluded.sku, stock=excluded.stock,
-           price=excluded.price, active=excluded.active`
+           price=excluded.price, active=excluded.active
+         WHERE product_variants.client_id = excluded.client_id AND product_variants.product_id = excluded.product_id`
       ).bind(id, pid, prod.client_id, prod.store_id || null, String(b.name).trim(), b.sku || '',
         Math.max(0, Number(b.stock) || 0), b.price !== undefined && b.price !== null && b.price !== '' ? Number(b.price) : null,
         b.active === false ? 0 : 1, new Date().toISOString()).run();
@@ -2166,7 +2217,7 @@ async function handleApi(request, env, url, path) {
 
   /* ---------- الربح والخسارة + إيداعات فيسبوك ---------- */
   if (path === '/api/finance' && request.method === 'GET') {
-    const staffAccess = isStaff(user) && can(user, 'clients');
+    const staffAccess = isStaff(user) && (can(user, 'clients') || can(user, 'finance'));
     const qcid = url.searchParams.get('clientId');
     if (user.role === 'client' && qcid && qcid !== me.clientId) return json({ error: 'مش مسموح' }, 403);
     const targetId = user.role === 'client' ? me.clientId : qcid;
@@ -2579,8 +2630,10 @@ async function handleApi(request, env, url, path) {
 
     /* شيت J&T: بيطابق برقم البوليصة أو Order NO. */
     if (b.mode === 'tracking') {
-      const rows2 = rows.map(r => ({ ...r, clientId: r.clientId || b.clientId }));
-      const result = await runTrackingImport(env, rows2);
+      const scopedClientId = me.clientId || b.clientId || url.searchParams.get('clientId') || null;
+      const scopedStoreId = activeStoreId || b.storeId || null;
+      const rows2 = rows.map(r => ({ ...r, clientId: scopedClientId || r.clientId }));
+      const result = await runTrackingImport(env, rows2, { clientId: scopedClientId, storeId: scopedStoreId });
       return json({ ok: true, ...result });
     }
 
@@ -2625,12 +2678,18 @@ async function handleApi(request, env, url, path) {
       if (!b.category) return json({ error: 'اختار البند' }, 400);
       const storeId = activeStoreId || b.storeId || (clientId ? await defaultStoreId(env, clientId) : null);
       const id = b.id || 'TX-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+      if (b.id) {
+        const existingTx = await env.DB.prepare('SELECT client_id, store_id FROM transactions WHERE id = ?').bind(id).first();
+        if (existingTx && String(existingTx.client_id || '') !== String(clientId || '')) return json({ error: 'مش مسموح' }, 403);
+        if (existingTx && activeStoreId && existingTx.store_id && existingTx.store_id !== activeStoreId) return json({ error: 'الحركة غير موجودة في هذا الفرع' }, 404);
+      }
       await env.DB.prepare(
         `INSERT INTO transactions (${TX_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            type=excluded.type, date=excluded.date, category=excluded.category,
            amount=excluded.amount, currency=excluded.currency, method=excluded.method,
-           client_id=excluded.client_id, store_id=excluded.store_id, note=excluded.note`
+           store_id=excluded.store_id, note=excluded.note
+         WHERE COALESCE(transactions.client_id, '') = COALESCE(excluded.client_id, '')`
       ).bind(id, b.type, b.date || new Date().toISOString().slice(0,10), b.category, amount,
         b.currency || 'EGP', b.method || '', clientId, storeId, b.note || '',
         me.email, new Date().toISOString()).run();
@@ -2661,7 +2720,7 @@ async function handleApi(request, env, url, path) {
     return {
       version: 2,
       takenAt: new Date().toISOString(),
-      state: await loadState(env),
+      state: maskClientSecrets(await loadState(env)),
       orders: await all(`SELECT ${ORDER_COLS} FROM orders`),
       products: await all(`SELECT ${PRODUCT_COLS} FROM products`),
       variants: await all('SELECT id, product_id, client_id, store_id, name, sku, stock, price, active, created_at FROM product_variants'),
@@ -2752,7 +2811,7 @@ async function handleApi(request, env, url, path) {
   }
 
   /* تشغيل التتبع يدوياً */
-  if (path === '/api/track-now' && can(user, 'orders')) {
+  if (path === '/api/track-now' && request.method === 'POST' && can(user, 'orders')) {
     return json({ ok: true, changed: await syncShipments(env) });
   }
 
@@ -2797,12 +2856,17 @@ async function handleWebhook(request, env, path) {
 
   /* دفعات التتبع */
   if (path === '/webhooks/tracking') {
+    const expectedSecret = String(env.TRACKING_WEBHOOK_SECRET || '').trim();
+    const sentSecret = String(request.headers.get('x-tracking-secret') || request.headers.get('secret') || '').trim();
+    if (!expectedSecret || !safeEqual(sentSecret, expectedSecret)) {
+      return json({ error: 'توقيع webhook التتبع غير صالح أو غير مهيأ', code: 'TRACKING_WEBHOOK_UNAUTHORIZED' }, 401);
+    }
     const b = await request.json().catch(() => ({}));
     const awb = b.trackNo || b.tracking_number || (b.data && b.data.trackNo);
     const raw = b.latestEvent || b.status || (b.data && b.data.latestEvent) || '';
     if (!awb) return json({ error: 'رقم بوليصة ناقص' }, 400);
     const st = mapJTStatus(raw);
-    await env.DB.prepare('UPDATE orders SET state = ?, checkpoint = ? WHERE awb = ?')
+    await env.DB.prepare("UPDATE orders SET state = ?, checkpoint = ? WHERE awb = ? AND state NOT IN ('collected','returned','cancelled')")
       .bind(st, raw || STATE_TEXT[st], awb).run();
     return json({ ok: true, state: st });
   }

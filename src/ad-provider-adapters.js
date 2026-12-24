@@ -21,7 +21,8 @@ async function meta(env,job,payload,action){
     // New campaigns start PAUSED intentionally. Human approval allows creation, not uncontrolled spend.
     return {provider:'meta_ads',action,result:await graph(`${base}/act_${account}/campaigns`,token,{name,objective,status:'PAUSED',special_ad_categories:payload.specialAdCategories||[]})};
   }
-  const campaignId=String(payload.externalCampaignId||payload.campaignId||'');if(!campaignId)throw Object.assign(new Error('externalCampaignId مطلوب'),{code:'CAMPAIGN_ID_REQUIRED'});
+  const campaignId=String(payload.externalCampaignId||payload.campaignId||'').trim();if(!campaignId)throw Object.assign(new Error('externalCampaignId مطلوب'),{code:'CAMPAIGN_ID_REQUIRED'});
+  if(!/^\d{4,32}$/.test(campaignId))throw Object.assign(new Error('externalCampaignId غير صالح'),{status:400,code:'CAMPAIGN_ID_INVALID'});
   if(action==='pause_campaign'||action==='resume_campaign')return {provider:'meta_ads',action,result:await graph(`${base}/${campaignId}`,token,{status:action==='pause_campaign'?'PAUSED':'ACTIVE'})};
   if(action==='update_budget'){
     const amount=Number(payload.budget);if(!Number.isFinite(amount)||amount<=0)throw Object.assign(new Error('budget مطلوب وأكبر من صفر'),{code:'BUDGET_REQUIRED'});
