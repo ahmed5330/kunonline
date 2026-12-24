@@ -150,7 +150,7 @@ try{
     .run('shipped','STAFF-NOTE-MUST-STAY','[{"source":"staff"}]','[{"call":"handled"}]',a.id);
   const pathA=await easyOrdersWebhookPath(env,connection('CON-A'));
   const asReplay=payload=>handleEasyOrdersWebhook(new Request('https://offline.invalid'+pathA,{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
+    method:'POST',headers:{'Content-Type':'application/json',secret:env.EASYORDERS_WEBHOOK_SECRET},body:JSON.stringify(payload)
   }),env,{connectionId:'CON-A',routeToken:pathA.split('/').at(-1),createOnly:true});
   const existingReplay=await asReplay({...p,status:'pending',full_name:'STALE_NAME'});
   assert.equal(existingReplay.skippedExisting,true);
