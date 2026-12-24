@@ -68,8 +68,8 @@ export async function handleProductionPrintingQueue({request,env,ctx,delegate}){
     // Use identical filters for counters, pages and the legacy Android response.
     // A delayed marketplace callback may leave an already-printed order with a
     // stale "confirmed" state; never let it vanish from both printing tabs.
-    const printedFilter="o.state IN ('confirmed','preparing','shipped') AND length(trim(COALESCE(o.awb,'')))>0 AND instr(COALESCE(o.history,''),'jt_label_printed')>0";
-    const waitingFilter=`((o.state IN ('confirmed','preparing') OR (o.state='shipped' AND instr(COALESCE(o.history,''),'jt_print_queued')>0)) AND NOT (${printedFilter}))`;
+    const printedFilter="o.state IN ('confirmed','preparing','shipped') AND length(trim(COALESCE(o.awb,'')))>0 AND instr(COALESCE(o.history,''),'jt_label_printed')>0 AND instr(COALESCE(o.history,''),'\"awb\":\"' || trim(o.awb) || '\"')>0";
+    const waitingFilter=`((o.state IN ('confirmed','preparing') OR (o.state='shipped' AND instr(COALESCE(o.history,''),'jt_print_queued')>0)) AND (NOT (${printedFilter}) OR instr(COALESCE(o.history,''),'jt_print_voided')>0))`;
     const counts=await env.DB.prepare(`SELECT
       COALESCE(SUM(CASE WHEN ${waitingFilter} THEN 1 ELSE 0 END),0) waiting,
       COALESCE(SUM(CASE WHEN ${printedFilter} THEN 1 ELSE 0 END),0) printed

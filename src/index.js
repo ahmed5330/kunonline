@@ -1294,8 +1294,8 @@ async function handleApi(request, env, url, path) {
     if (!o.clientId || !o.name || !o.phone) return json({ error: 'بيانات ناقصة' }, 400);
     o.storeId = activeStoreId || o.storeId || await defaultStoreId(env, o.clientId);
     o.id = await nextOrderCode(env, o.name);
-    o.state = ORDER_STATES.includes(o.state) ? o.state : 'pending';
-    o.checkpoint = o.checkpoint || STATE_TEXT.pending;
+    o.state = (o.state === 'deferred' && isStaff(user)) ? 'deferred' : 'pending';
+    o.checkpoint = STATE_TEXT[o.state] || STATE_TEXT.pending;
     // User-facing manual-order payloads cannot assert provider-issued payment
     // evidence via a forged history event. The server generates the history.
     delete o.history;
@@ -1365,6 +1365,9 @@ async function handleApi(request, env, url, path) {
       }
 
       let st = p.state || cur.state;
+      if (['collected', 'cancelled'].includes(cur.state) && st !== cur.state) {
+        return json({ error: 'لا يمكن تغيير حالة طلب مغلق أو محصّل أو ملغي مباشرة', code: 'ORDER_TERMINAL_STATE_LOCKED' }, 409);
+      }
       const awb = p.awb !== undefined ? (p.awb || null) : cur.awb;
       if (p.awb && ['pending','confirmed','preparing'].includes(cur.state) && !p.state) st = 'shipped';
 
