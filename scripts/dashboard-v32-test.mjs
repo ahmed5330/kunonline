@@ -28,16 +28,17 @@ const result=computeDashboardSnapshot({orders,historyOrders,transactions,billing
 
 assert.equal(result.overview.totalOrders,10,'all system orders must count regardless of source/status');
 assert.equal(result.overview.actualOrderCost,100,'actual CPP must equal ad spend / every order entered');
-assert.equal(result.overview.expectedRevenue,800,'expected revenue must exclude cancelled and returned orders');
+assert.equal(result.overview.expectedRevenue,500,'expected revenue must include only confirmed+ orders and exclude pending, cancelled, and returned');
+assert.equal(result.overview.pendingPipelineRevenue,300,'unconfirmed pending orders must be tracked separately in pipeline');
 assert.equal(result.overview.expectedProfit,159,'active-order contribution must subtract COGS and direct order fees (before shared ads)');
 assert.equal(result.overview.activeProductCost,90,'active-order COGS must be disclosed separately');
-assert.equal(result.finance.productCost,240,'product cost must apply only to revenue-eligible orders');
-assert.equal(result.finance.grossProfit,560,'gross profit must be eligible revenue minus product cost only');
+assert.equal(result.finance.productCost,150,'product cost must apply only to confirmed revenue-eligible orders');
+assert.equal(result.finance.grossProfit,350,'gross profit must be confirmed revenue minus product cost only');
 assert.equal(result.finance.expenseBreakdown.ads,1000,'connected ad spend must be primary spend source');
 assert.equal(result.finance.expenseBreakdown.general,100,'manual ad transaction must not be double-counted as general expense');
 assert.equal(result.finance.expenses,1270,'operating expenses must include ads, general, shipping, order other cost and admin fees');
-assert.equal(result.finance.netProfit,-710,'P&L must subtract operating expenses from gross profit');
-assert.equal(result.overview.profitMargin,-88.75,'profit margin must include product cost and all operating expenses');
+assert.equal(result.finance.netProfit,-920,'P&L must subtract operating expenses from gross profit');
+assert.equal(result.overview.profitMargin,-184,'profit margin must include product cost and all operating expenses');
 assert.equal(result.rates.d7.confirmationRate,50,'7-day confirmation rate must use the actual recent order population');
 assert.equal(result.rates.d7.deliveryRate,50,'delivery success must be delivered/(delivered+returned)');
 assert.equal(result.rates.d7.returnRate,50,'return rate must be returned/(delivered+returned)');

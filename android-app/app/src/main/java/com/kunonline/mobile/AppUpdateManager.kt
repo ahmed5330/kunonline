@@ -13,11 +13,19 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 object AppUpdateManager {
     private const val PREFS = "kun_mobile"
     private const val PENDING_APK = "pendingUpdateApk"
     private const val ENDPOINT = "/api/mobile/app-update"
+    private val ALLOWED_HOSTS = setOf(
+        "app.kun-online.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com"
+    )
     @Volatile private var checking = false
     @Volatile private var downloading = false
 
@@ -25,6 +33,7 @@ object AppUpdateManager {
         val versionCode: Int,
         val versionName: String,
         val apkUrl: String,
+        val sha256: String,
         val required: Boolean,
         val notes: List<String>
     )
@@ -84,13 +93,22 @@ object AppUpdateManager {
         val notes = buildList {
             if (notesJson != null) for (i in 0 until notesJson.length()) add(notesJson.optString(i))
         }.filter { it.isNotBlank() }
+        val sha256 = json.optString("sha256")
+            .trim()
+            .lowercase()
+            .removePrefix("sha256:")
+            .takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+            .orEmpty()
         return UpdateInfo(
             versionCode = json.optInt("versionCode", 0),
             versionName = json.optString("versionName"),
             apkUrl = json.optString("apkUrl"),
+            sha256 = sha256,
             required = json.optBoolean("required", false),
             notes = notes
-        ).also { if (it.versionCode <= 0 || it.apkUrl.isBlank()) error("Invalid update metadata") }
+        ).also {
+            if (it.versionCode <= 0 || !isAllowedHttpsUrl(it.apkUrl)) error("Invalid update metadata")
+        }
     }
 
     private fun showUpdateDialog(activity: Activity, info: UpdateInfo) {
@@ -124,7 +142,7 @@ object AppUpdateManager {
         Thread {
             val result = runCatching {
                 val target = File(activity.cacheDir, "kun-online-${info.versionCode}.apk")
-                downloadFile(info.apkUrl, target)
+                downloadFile(info.apkUrl, target, info.sha256)
                 target
             }
             activity.runOnUiThread {
@@ -137,9 +155,29 @@ object AppUpdateManager {
         }.start()
     }
 
-    private fun downloadFile(rawUrl: String, target: File) {
+    private fun isAllowedHttpsUrl(rawUrl: String): Boolean = runCatching {
+        val parsed = URL(rawUrl)
+        parsed.protocol.equals("https", ignoreCase = true) &&
+            ALLOWED_HOSTS.contains(parsed.host.lowercase())
+    }.getOrDefault(false)
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16_384)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun downloadFile(rawUrl: String, target: File, expectedSha256: String) {
         var current = rawUrl
         repeat(6) {
+            if (!isAllowedHttpsUrl(current)) error("رابط التحديث خارج النطاق الموثوق")
             val connection = (URL(current).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 12000
@@ -161,7 +199,14 @@ object AppUpdateManager {
             }
             target.outputStream().use { output -> connection.inputStream.use { input -> input.copyTo(output) } }
             connection.disconnect()
-            if (target.length() < 100_000) error("ملف التحديث غير مكتمل")
+            if (target.length() < 100_000) {
+                target.delete()
+                error("ملف التحديث غير مكتمل")
+            }
+            if (expectedSha256.isNotBlank() && !sha256Hex(target).equals(expectedSha256, ignoreCase = true)) {
+                target.delete()
+                error("فشل التحقق من سلامة ملف التحديث (SHA-256)")
+            }
             return
         }
         error("عدد تحويلات رابط التحديث كبير")

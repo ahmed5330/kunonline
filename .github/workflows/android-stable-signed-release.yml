@@ -54,8 +54,10 @@ jobs:
         run: |
           set -euo pipefail
           SOURCE="${ANDROID_SIGNING_MASTER:-}"
-          if [ -z "$SOURCE" ]; then SOURCE="$CLOUDFLARE_API_TOKEN"; fi
-          test -n "$SOURCE"
+          if [ -z "$SOURCE" ]; then
+            echo "::error::ANDROID_SIGNING_MASTER secret is required. Falling back to CLOUDFLARE_API_TOKEN is disabled for key separation."
+            exit 1
+          fi
           MASTER="$(printf '%s|kun-online-android-signing-v1' "$SOURCE" | sha256sum | awk '{print $1}')"
           export MASTER
 

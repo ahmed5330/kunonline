@@ -86,7 +86,7 @@ function normalizeProduct(p,i){
   };
 }
 function rows(data){return firstList(data?.data?.products,data?.data?.Products,data?.Data?.Products,data?.data?.items,data?.data?.Items,data?.Data?.Items,data?.products,data?.Products,data?.items,data?.Items,data?.data,data?.Data,data);}
-async function get(fetcher,url,headers){return json(await fetcher(url,{method:'GET',headers:{Accept:'application/json',...headers}}));}
+async function get(fetcher,url,headers){return json(await fetcher(url,{method:'GET',headers:{Accept:'application/json',...headers},signal:AbortSignal.timeout(15000)}));}
 
 function easyOrdersProfiles(config){
   const preferred=text(config?.authentication);

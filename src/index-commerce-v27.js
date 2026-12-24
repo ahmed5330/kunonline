@@ -17,7 +17,7 @@ import {
   requireAdmin,listAdminClients,clientOverview,updateClientModules,updateClientBilling,
   migrateClientBilling,addClientNote,createAdminClient,updateClientStatus,resetClientOwnerPassword
 } from './admin-control.js';
-import {resolveStoreScope,requestedStoreId} from './store-scope.js';
+import {assertClientAccess,resolveStoreScope,requestedStoreId} from './store-scope.js';
 import {requirePermission} from './access-control.js';
 import {stageBoard} from './order-routing.js';
 
@@ -86,6 +86,7 @@ async function routeV27(request,env,ctx,me,url,body){
   const path=url.pathname,method=request.method.toUpperCase();
   if(path==='/api/tenant/features'&&method==='GET'){
     const clientId=requestedClient(me,url,body);if(!clientId)return json({error:'محتاج clientId',code:'CLIENT_ID_REQUIRED'},400);
+    await assertClientAccess(env,me,clientId,{write:false});
     return json({clientId,...await getTenantFeatures(env,clientId)});
   }
   if(path==='/api/state'&&method==='PUT'){
@@ -95,7 +96,10 @@ async function routeV27(request,env,ctx,me,url,body){
   }
   if(path==='/api/wallet/topup'&&method==='POST'){
     requireAdmin(me);if(!body.clientId)return json({error:'محتاج clientId'},400);
-    return json(await adminCreditWallet(env,String(body.clientId),Number(body.amount),me.email||me.uid||'admin',body.note||'Manual admin credit'));
+    const credit=await adminCreditWallet(env,String(body.clientId),Number(body.amount),me.email||me.uid||'admin',body.note||'Manual admin credit',{requestId:body.requestId||body.idempotencyKey||''});
+    let access=null,settlementPending=false;
+    try{access=await (await import('./subscription-billing.js')).reconcileSubscriptionAfterTopup(env,String(body.clientId));}catch{settlementPending=true;}
+    return json({...credit,access,settlementPending});
   }
 
   if(path==='/api/admin/clients'&&method==='GET'){requireAdmin(me);return json(await listAdminClients(env));}
@@ -135,17 +139,23 @@ async function routeV27(request,env,ctx,me,url,body){
 
   if(path==='/api/wallet'&&method==='GET'){
     if(me.role!=='client')requirePermission(me,'wallet','read');
+    await assertClientAccess(env,me,clientId,{write:false});
     return json(await walletSnapshot(env,clientId));
   }
   if(path==='/api/wallet/log'&&method==='GET'){
     if(me.role!=='client')requirePermission(me,'wallet','read');
+    await assertClientAccess(env,me,clientId,{write:false});
     return json(await listWalletLog(env,clientId,url.searchParams.get('limit')));
   }
   if(path==='/api/wallet/topups'&&method==='GET'){
-    if(me.role!=='client')requirePermission(me,'wallet','read');return json(await listTopups(env,clientId,{status:url.searchParams.get('status')||null,limit:url.searchParams.get('limit')||100}));
+    if(me.role!=='client')requirePermission(me,'wallet','read');
+    await assertClientAccess(env,me,clientId,{write:false});
+    return json(await listTopups(env,clientId,{status:url.searchParams.get('status')||null,limit:url.searchParams.get('limit')||100}));
   }
   if(path==='/api/wallet/topups'&&method==='POST'){
-    if(me.role!=='client')requirePermission(me,'wallet','topup');return json(await requestTopup(env,clientId,body,me.email||me.uid||me.role),201);
+    if(me.role!=='client')requirePermission(me,'wallet','topup');
+    await assertClientAccess(env,me,clientId,{write:true});
+    return json(await requestTopup(env,clientId,body,me.email||me.uid||me.role),201);
   }
 
   if(path==='/api/orders/stage-board'&&method==='GET'){requirePermission(me,'orders','read');return json(await stageBoard(env,{clientId,storeId}));}
@@ -289,7 +299,7 @@ async function fetchV27(request,env,ctx={}){
         capabilities:['growth-scenario','stock-catalog','operating-evidence','accounting-cod-quality','wallet-ledger-integrity'],
         environment:env.APP_ENV||'unknown'});
 
-    if(['/api/me','/api/login','/api/setup','/api/logout','/api/preview-admin-recovery'].includes(path))return commerceV26.fetch(request,env,ctx);
+    if(['/api/me','/api/login','/api/setup','/api/logout'].includes(path))return commerceV26.fetch(request,env,ctx);
     const bearer=(request.headers.get('authorization')||'').trim(),bearerToken=bearer.replace(/^Bearer\s+/i,'');
     if(env.INGEST_TOKEN&&/^Bearer\s+/i.test(bearer)&&safeEqual(bearerToken,env.INGEST_TOKEN)){
       const ingestBody=isWrite(request.method)?await request.clone().json().catch(()=>({})):{};

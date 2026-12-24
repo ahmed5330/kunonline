@@ -5,7 +5,6 @@ const clientContext=await readFile(new URL('../public/v2/client-context-v24-fast
 const security=await readFile(new URL('../src/index-commerce-v21.js',import.meta.url),'utf8');
 const customerApi=await readFile(new URL('../src/index-commerce-v22.js',import.meta.url),'utf8');
 const recovery=await readFile(new URL('../src/index-commerce-v23.js',import.meta.url),'utf8');
-const recoveryPage=await readFile(new URL('../public/preview-admin-recovery.html',import.meta.url),'utf8');
 const actions=await readFile(new URL('../public/v2/modules-v20.js',import.meta.url),'utf8');
 const migrations=(await readdir(new URL('../migrations/',import.meta.url))).filter(x=>x.endsWith('.sql')).sort();
 const must=(ok,msg)=>{if(!ok)throw new Error(msg)};
@@ -43,8 +42,6 @@ for(const marker of ["'/api/products'","'/api/suppliers'","/stock/add","data-v20
 must(actions.includes('KunActionsV23?.openCreateOrder')&&actions.includes('KunManualJntOrderV106'),'Legacy toolbar must wait for and delegate to the canonical J&T form');
 const manualForm=await readFile(new URL('../public/v2/modules-v106-manual-jnt-order.js',import.meta.url),'utf8');
 must(manualForm.includes('/api/orders/manual-jnt'),'The authoritative manual order form must use the guarded J&T order API');
-must(recovery.includes("env.APP_ENV!=='preview'"),'Admin recovery must be Preview-only');
-must(recovery.includes("__preview_admin_recovery_used__"),'Admin recovery must be one-time');
-must(recovery.includes("UPDATE users SET status='disabled' WHERE role='admin'"),'Admin recovery must disable stale Preview admins');
-must(recoveryPage.includes('/api/preview-admin-recovery'),'Preview recovery page is not wired');
-console.log(`Release readiness checks passed with ${migrations.length} migrations, current entry ${entry}, preview-version owner ${previewVersionSource.pathname.split('/').pop()}, Preview recovery, awaited mobile updater, real core/team actions and current v2 assets.`);
+must(!recovery.includes('RECOVERY_HASH'),'Hardcoded admin recovery hash must be permanently removed');
+must(recovery.includes('ADMIN_RECOVERY_DISABLED')&&recovery.includes('410'),'Legacy admin recovery route must return 410 Gone');
+console.log(`Release readiness checks passed with ${migrations.length} migrations, current entry ${entry}, preview-version owner ${previewVersionSource.pathname.split('/').pop()}, disabled legacy admin recovery, awaited mobile updater, real core/team actions and current v2 assets.`);

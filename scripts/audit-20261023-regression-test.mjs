@@ -67,7 +67,7 @@ const suppliersUi=read('public/v2/modules-v4.js');
 assert.ok(!suppliersUi.includes("kpi('Purchase Orders','قريبًا'"),'purchase orders must not be marked coming soon');
 assert.ok(suppliersUi.includes("kpi('استلام المشتريات','متاح'"),'purchases section must be described as available');
 
-const subscriptionUi=read('public/v2/modules-v127-subscriptions.js');
+const subscriptionUi=read('public/v2/modules-v127-subscriptions.js').replace(/\r\n/g,'\n');
 assert.match(subscriptionUi,/\.nav-group:not\(\.sub127-wallet-available\)/,'locked state must not hide the wallet nav group');
 assert.match(subscriptionUi,/String\(view\)==='wallet'&&state\.me\?\.role==='client'/,'programmatic wallet routes must render the wallet page');
 const start=subscriptionUi.indexOf('  function lockNav(){');

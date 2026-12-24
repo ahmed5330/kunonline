@@ -2,12 +2,15 @@ import {requirePermission,resolveTenant} from './access-control.js';
 import {resolveStoreScope} from './store-scope.js';
 import {dashboardData} from './dashboard-intelligence.js';
 import {accountingOverview,decorateDashboardWithManagementFees} from './accounting.js';
+import {applyCurrentInventoryCostsV2} from './dashboard-live-product-cost-v2.js';
+import {adjustDashboardForShipping} from './shipping-finance.js';
 
 const text=v=>String(v??'').trim();
 const n=v=>Number(v)||0;
 const r2=v=>Math.round(n(v)*100)/100;
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const monthRe=/^\d{4}-\d{2}$/;
+const isoDateRe=/^\d{4}-\d{2}-\d{2}$/;
 
 function cairoToday(){
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
@@ -19,6 +22,19 @@ function monthRange(value){
   const last=new Date(Date.UTC(year,m,0)).toISOString().slice(0,10);
   return {month,from:`${month}-01`,to:month===today.slice(0,7)?today:last};
 }
+function resolvePeriod(url){
+  const monthParam=text(url.searchParams.get('month'));
+  const fromParam=text(url.searchParams.get('from'));
+  const toParam=text(url.searchParams.get('to'));
+  if(!monthParam&&(isoDateRe.test(fromParam)||isoDateRe.test(toParam))){
+    const today=cairoToday();
+    const to=isoDateRe.test(toParam)?toParam:today;
+    const from=isoDateRe.test(fromParam)?fromParam:to;
+    if(from>to)throw Object.assign(new Error('بداية الفترة يجب أن تكون قبل نهايتها'),{status:400,code:'DATE_RANGE_INVALID'});
+    return {month:from.slice(0,7),from,to,customRange:true};
+  }
+  return monthRange(monthParam);
+}
 async function currentUser(request,env,ctx,delegate){
   const url=new URL(request.url);url.pathname='/api/me';url.search='';
   const response=await delegate.fetch(new Request(url,{method:'GET',headers:request.headers}),env,ctx),data=await response.json().catch(()=>({}));
@@ -28,14 +44,20 @@ async function currentUser(request,env,ctx,delegate){
 async function finalDashboard(request,env,ctx,delegate,{clientId,storeId,from,to}){
   const url=new URL(request.url);url.pathname='/api/dashboard';url.search='';url.searchParams.set('clientId',clientId);if(storeId)url.searchParams.set('storeId',storeId);url.searchParams.set('from',from);url.searchParams.set('to',to);
   const response=await delegate.fetch(new Request(url,{method:'GET',headers:request.headers}),env,ctx),data=await response.json().catch(()=>({}));
-  if(response.ok&&data?.ok)return data;
-  const raw=await dashboardData(env,{clientId,storeId:storeId||null,from,to});
-  return decorateDashboardWithManagementFees(env,raw,{clientId,storeId:storeId||null});
+  let snapshot=(response.ok&&data?.ok)?data:await decorateDashboardWithManagementFees(env,await dashboardData(env,{clientId,storeId:storeId||null,from,to}),{clientId,storeId:storeId||null});
+  // Align monthly P&L with the exact same COGS snapshot and customer-shipping separation pipeline used by /api/dashboard.
+  if(!snapshot.costing?.historicalSnapshotProtected){
+    snapshot=await applyCurrentInventoryCostsV2(env,{snapshot,clientId,storeId:storeId||null}).catch(()=>snapshot);
+  }
+  if(snapshot.shippingFinance?.policy!=='customer-shipping-separated'){
+    snapshot=await adjustDashboardForShipping(env,snapshot,{clientId,storeId:storeId||null,from,to}).catch(()=>snapshot);
+  }
+  return snapshot;
 }
 async function categoryBreakdown(env,{clientId,storeId,from,to}){
   const binds=[clientId];let where='client_id=?';
   if(storeId){where+=' AND store_id=?';binds.push(storeId);}
-  where+=' AND date(COALESCE(date,created_at)) BETWEEN date(?) AND date(?)';binds.push(from,to);
+  where+=" AND date(COALESCE(NULLIF(TRIM(date),''),created_at)) BETWEEN date(?) AND date(?)";binds.push(from,to);
   const {results=[]}=await env.DB.prepare(`SELECT type,COALESCE(NULLIF(category,''),'أخرى') category,COALESCE(SUM(amount),0) amount,COUNT(*) entries FROM transactions WHERE ${where} GROUP BY type,COALESCE(NULLIF(category,''),'أخرى') ORDER BY amount DESC`).bind(...binds).all();
   return results.map(x=>({type:x.type,category:x.category,amount:r2(x.amount),entries:Number(x.entries)||0}));
 }
@@ -52,7 +74,7 @@ export async function handleAccountingMonthly({request,env,ctx,delegate}){
     const clientId=resolveTenant(me,url.searchParams.get('clientId'));
     const requestedStore=text(url.searchParams.get('storeId'))||null;
     const scope=await resolveStoreScope(env,me,clientId,requestedStore,{write:false});
-    const period=monthRange(url.searchParams.get('month'));
+    const period=resolvePeriod(url);
     const [dashboard,overview,categories,store]=await Promise.all([
       finalDashboard(request,env,ctx,delegate,{clientId,storeId:scope.storeId||null,from:period.from,to:period.to}),
       accountingOverview(env,{clientId,storeId:scope.storeId||null,from:period.from,to:period.to}),

@@ -46,23 +46,28 @@ jobs:
         with:
           node-version: 22
       - name: Export D1 (remote)
+        env:
+          BACKUP_R2_BUCKET: ${{ vars.D1_BACKUP_R2_BUCKET }}
         run: |
           set -euo pipefail
           stamp="$(date -u +%Y%m%dT%H%M%SZ)"
           mkdir -p d1-backup
-          npx --yes wrangler d1 export "$D1_DATABASE" --remote --config wrangler.production.toml --output "d1-backup/${D1_DATABASE}-${stamp}.sql" --skip-confirmation
+          out="d1-backup/${D1_DATABASE}-${stamp}.sql"
+          npx --yes wrangler d1 export "$D1_DATABASE" --remote --config wrangler.production.toml --output "$out" --skip-confirmation
           ls -lh d1-backup
           echo "--- INSERT INTO statements in the export ---"
-          grep -c 'INSERT INTO' d1-backup/*.sql || true
+          grep -c 'INSERT INTO' "$out" || true
           echo "--- CREATE TABLE statements in the export ---"
-          grep -c 'CREATE TABLE' d1-backup/*.sql || true
-      - name: Upload backup artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: d1-backup-${{ github.run_id }}
-          path: d1-backup/*.sql
-          if-no-files-found: error
-          retention-days: 30
+          grep -c 'CREATE TABLE' "$out" || true
+          if [ -n "${BACKUP_R2_BUCKET:-}" ]; then
+            npx --yes wrangler r2 object put "${BACKUP_R2_BUCKET}/d1-backups/${D1_DATABASE}-${stamp}.sql" --file "$out"
+            echo "Uploaded D1 backup privately to R2 bucket ${BACKUP_R2_BUCKET}."
+          else
+            echo "::error::Refusing to upload Production D1 SQL dump as a GitHub Actions artifact. Configure repository variable D1_BACKUP_R2_BUCKET for private R2 storage."
+            rm -rf d1-backup
+            exit 1
+          fi
+          rm -rf d1-backup
 
   migrate:
     if: ${{ inputs.mode == 'migrate' }}
@@ -78,12 +83,17 @@ jobs:
         with:
           node-version: 22
       - name: Apply SQL file
+        env:
+          SQL_FILE: ${{ inputs.sql_file }}
         run: |
           set -euo pipefail
-          file="${{ inputs.sql_file }}"
-          test -f "$file"
-          echo "Applying $file"
-          npx --yes wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --file "$file" --skip-confirmation
+          if [[ ! "$SQL_FILE" =~ ^ops/sql/[A-Za-z0-9._-]+\.sql$ ]] || [[ "$SQL_FILE" == *".."* ]]; then
+            echo "::error::Invalid sql_file path. Must match ops/sql/<name>.sql"
+            exit 1
+          fi
+          test -f "$SQL_FILE"
+          echo "Applying $SQL_FILE"
+          npx --yes wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --file "$SQL_FILE" --skip-confirmation
       - name: Verify orders seq_no
         run: |
           npx --yes wrangler d1 execute "$D1_DATABASE" --remote --config wrangler.production.toml --command "SELECT COUNT(*) AS total, COUNT(seq_no) AS numbered, COUNT(*) - COUNT(DISTINCT client_id || ':' || seq_no) AS duplicates FROM orders;"

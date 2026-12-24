@@ -46,7 +46,7 @@ CREATE TABLE orders(id TEXT PRIMARY KEY,client_id TEXT,store_id TEXT,ref TEXT,cu
 db.prepare('INSERT INTO stores VALUES (?,?,?,?,?)').run('STORE-1','CLIENT-1','active',1,'2026-11-06');
 db.prepare('INSERT INTO store_connections(id,client_id,provider,status,config_json,external_store_id) VALUES (?,?,?,?,?,?)')
  .run('CON-1','CLIENT-1','easyorders','connected',JSON.stringify({kunStoreId:'STORE-1'}),'EO-SHOP-1');
-const env={SESSION_SECRET:'SYNTHETIC_PAYMENT_ONLY',DB:{
+const env={SESSION_SECRET:'SYNTHETIC_PAYMENT_ONLY',EASYORDERS_WEBHOOK_SECRET:'SYNTHETIC_EO_WEBHOOK_SECRET',DB:{
   prepare(sql){return {bind(...values){return {
     first:async()=>db.prepare(sql).get(...values)||null,
     all:async()=>({results:db.prepare(sql).all(...values)}),
@@ -56,7 +56,7 @@ const env={SESSION_SECRET:'SYNTHETIC_PAYMENT_ONLY',DB:{
 const connection=db.prepare('SELECT * FROM store_connections WHERE id=?').get('CON-1');
 const path=await easyOrdersWebhookPath(env,connection);
 const webhook=async body=>handleEasyOrdersWebhook(new Request('https://fake.invalid'+path,{
-  method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+  method:'POST',headers:{'Content-Type':'application/json',secret:'SYNTHETIC_EO_WEBHOOK_SECRET'},body:JSON.stringify(body)
 }),env,{connectionId:'CON-1',routeToken:path.split('/').at(-1)});
 const current=()=>db.prepare('SELECT id,state,checkpoint,history FROM orders WHERE id=?').get('ORDER-1');
 try{

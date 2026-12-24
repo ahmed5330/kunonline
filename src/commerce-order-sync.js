@@ -68,8 +68,26 @@ export async function startOrderSync(env,{clientId,storeId,providerId,mode}){
   return {ok:true,provider:providerId,mode,live:providerId==='easyorders',webhookUrl:providerId==='easyorders'?await easyOrdersWebhookPath(env,row):provider.webhookUrl,connectionId:provider.connectionId,message:providerId==='easyorders'?'تم تفعيل استقبال الطلبات الجديدة. انسخ رابط Webhook إلى Easy Orders، ثم احفظ الـSecret الذي يولده Easy Orders داخل Kun Online.':'بدأت مزامنة الطلبات.'};
 }
 
-async function verifyWebhook(env,connection,sent){const secrets=await readConnectionSecrets(env,connection.client_id,connection.id).catch(()=>({})),expected=text(secrets.webhook_secret||env.EASYORDERS_WEBHOOK_SECRET);if(expected&&!safeEqual(sent,expected))throw Object.assign(new Error('Webhook secret غير صحيح'),{status:401,code:'EASYORDERS_WEBHOOK_SECRET_INVALID'});}
+async function verifyWebhook(env,connection,sent,{trustedInternalRecovery=false}={}){
+  if(trustedInternalRecovery)return;
+  let secrets={};
+  try{secrets=await readConnectionSecrets(env,connection.client_id,connection.id);}
+  catch(error){
+    if(env.EASYORDERS_WEBHOOK_SECRET){secrets={};}
+    else throw Object.assign(new Error('تعذر التحقق من سر Easy Orders Webhook'),{status:401,code:'EASYORDERS_WEBHOOK_SECRET_UNREADABLE'});
+  }
+  const expected=text(secrets.webhook_secret||env.EASYORDERS_WEBHOOK_SECRET);
+  if(!expected)throw Object.assign(new Error('Webhook secret غير مهيأ لهذا الربط — احفظه في إعدادات Easy Orders أولًا'),{status:401,code:'EASYORDERS_WEBHOOK_SECRET_REQUIRED'});
+  if(!safeEqual(sent,expected))throw Object.assign(new Error('Webhook secret غير صحيح'),{status:401,code:'EASYORDERS_WEBHOOK_SECRET_INVALID'});
+}
 async function verifyRoute(env,connection,sent){const expected=await routeToken(env,connection);if(!safeEqual(sent,expected))throw Object.assign(new Error('Webhook URL غير صالح لهذا الربط'),{status:401,code:'EASYORDERS_WEBHOOK_ROUTE_INVALID'});}
+export async function verifyEasyOrdersWebhookRequest(env,{connectionId,routeToken:sentRouteToken,secret=''}){
+  const connection=await env.DB.prepare("SELECT * FROM store_connections WHERE id=? AND provider='easyorders' AND status='connected'").bind(connectionId).first();
+  if(!connection)throw Object.assign(new Error('ربط Easy Orders غير موجود أو غير متصل'),{status:404,code:'EASYORDERS_CONNECTION_NOT_FOUND'});
+  await verifyRoute(env,connection,sentRouteToken);
+  await verifyWebhook(env,connection,secret);
+  return connection;
+}
 async function bindExternalStore(env,connection,externalStoreId){const incoming=text(externalStoreId);if(!incoming)return;const current=text(connection.external_store_id),placeholder=!current||current===connection.id||/^CON-/i.test(current);if(!placeholder&&current!==incoming)throw Object.assign(new Error('Webhook وصل من Easy Orders Store مختلف عن المتجر المرتبط'),{status:409,code:'EASYORDERS_STORE_MISMATCH'});if(current!==incoming){await env.DB.prepare('UPDATE store_connections SET external_store_id=?,updated_at=? WHERE id=? AND client_id=?').bind(incoming,now(),connection.id,connection.client_id).run();connection.external_store_id=incoming;}}
 async function customer(env,connection,p,storeId){const phone=normalizePhone(p.phone);if(!phone)return null;const existing=await env.DB.prepare('SELECT id FROM customers WHERE client_id=? AND store_id IS ? AND phone=? LIMIT 1').bind(connection.client_id,storeId||null,phone).first();if(existing)return existing.id;const id=`CUS-${crypto.randomUUID().slice(0,8).toUpperCase()}`;await env.DB.prepare('INSERT INTO customers (id,client_id,store_id,name,phone,gov,address,tags,note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(id,connection.client_id,storeId||null,text(p.full_name),phone,text(p.government),text(p.address),'[]','',now()).run();return id;}
 async function upsertEasyOrder(env,connection,p){
@@ -120,7 +138,7 @@ async function upsertEasyOrder(env,connection,p){
   await env.DB.prepare('UPDATE store_connections SET last_sync_at=?,last_error=NULL,updated_at=? WHERE id=? AND client_id=?').bind(now(),now(),connection.id,connection.client_id).run();return {ok:true,event:'order-created',id:savedId,clientId:connection.client_id,storeId,date:orderDate};
 }
 
-export async function handleEasyOrdersWebhook(request,env,{connectionId=null,routeToken:sentRouteToken=''}={}){
+export async function handleEasyOrdersWebhook(request,env,{connectionId=null,routeToken:sentRouteToken='',trustedInternalRecovery=false}={}){
   const payload=await request.clone().json().catch(()=>({})),sent=request.headers.get('secret')||'';
   let connection=null;
   if(connectionId){
@@ -130,7 +148,7 @@ export async function handleEasyOrdersWebhook(request,env,{connectionId=null,rou
   }
   if(payload.event_type==='order-status-update'){
     if(!connection){const row=await env.DB.prepare("SELECT client_id FROM orders WHERE id=? OR ref=? LIMIT 1").bind(text(payload.order_id),`easyorders:${text(payload.order_id)}`).first();if(!row)return null;connection=await env.DB.prepare("SELECT * FROM store_connections WHERE client_id=? AND provider='easyorders' AND status='connected' ORDER BY updated_at DESC LIMIT 1").bind(row.client_id).first();if(!connection)return null;}
-    await verifyWebhook(env,connection,sent);
+    await verifyWebhook(env,connection,sent,{trustedInternalRecovery});
     if(payload.store_id)await bindExternalStore(env,connection,payload.store_id);
     const connectedStoreId=await resolveKunStoreId(env,connection);
     if(!connectedStoreId)throw Object.assign(new Error('لا يوجد متجر مرتبط لتحديث حالة Easy Orders'),{status:409,code:'EASYORDERS_KUN_STORE_UNBOUND'});
@@ -170,5 +188,5 @@ export async function handleEasyOrdersWebhook(request,env,{connectionId=null,rou
   }
   if(!payload.id||!payload.store_id)return null;
   if(!connection){connection=await env.DB.prepare("SELECT * FROM store_connections WHERE provider='easyorders' AND status='connected' AND external_store_id=? ORDER BY updated_at DESC LIMIT 1").bind(text(payload.store_id)).first();if(!connection)return null;}
-  await verifyWebhook(env,connection,sent);await bindExternalStore(env,connection,payload.store_id);return upsertEasyOrder(env,connection,payload);
+  await verifyWebhook(env,connection,sent,{trustedInternalRecovery});await bindExternalStore(env,connection,payload.store_id);return upsertEasyOrder(env,connection,payload);
 }

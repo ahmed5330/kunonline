@@ -22,7 +22,7 @@ function metaFailure(error){
 async function metaGet(fetcher,version,path,token,params={}){
   const url=new URL(`https://graph.facebook.com/${version}/${String(path).replace(/^\/+/, '')}`);
   for(const [key,value] of Object.entries(params))if(value!==undefined&&value!==null&&String(value)!=='')url.searchParams.set(key,String(value));
-  const response=await fetcher(url.toString(),{method:'GET',headers:{Authorization:`Bearer ${token}`,Accept:'application/json'}});
+  const response=await fetcher(url.toString(),{method:'GET',headers:{Authorization:`Bearer ${token}`,Accept:'application/json'},signal:AbortSignal.timeout(12000)});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||data?.error){const error=new Error(data?.error?.message||`Meta API HTTP ${response.status}`);error.code='META_API_ERROR';error.status=response.status;error.metaCode=data?.error?.code;error.metaSubcode=data?.error?.error_subcode;throw error;}
   return data;
@@ -62,7 +62,7 @@ export async function validateEasyOrdersConnection({secrets,fetcher=fetch}){
   for(const profile of EASYORDERS_AUTH_PROFILES){
     let response;
     try{
-      response=await fetcher(profile.url,{method:'GET',headers:profile.headers(apiKey)});
+      response=await fetcher(profile.url,{method:'GET',headers:profile.headers(apiKey),signal:AbortSignal.timeout(12000)});
     }catch(error){
       attempts.push({profile:profile.id,status:0,error:String(error?.message||'network error')});
       continue;

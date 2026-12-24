@@ -34,6 +34,12 @@ import java.util.zip.ZipFile
 object AppUpdateManager {
     private const val UPDATE_FEED = "https://app.kun-online.com/api/mobile/app-update"
     private const val FALLBACK_APK = "https://app.kun-online.com/api/mobile/app-update/apk"
+    private val ALLOWED_UPDATE_HOSTS = setOf(
+        "app.kun-online.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
     private const val PREFS = "kun_app_update"
     private const val KEY_PENDING_URL = "pending_apk_url"
     private const val KEY_PENDING_CODE = "pending_version_code"
@@ -85,7 +91,9 @@ object AppUpdateManager {
                 }
 
                 val latestName = root.optString("versionName").ifBlank { latestCode.toString() }
-                val apkUrl = root.optString("apkUrl").ifBlank { FALLBACK_APK }
+                val rawApkUrl = root.optString("apkUrl").ifBlank { FALLBACK_APK }
+                val parsedApk = runCatching { URL(rawApkUrl) }.getOrNull()
+                val apkUrl = if (parsedApk != null && parsedApk.protocol.equals("https", true) && ALLOWED_UPDATE_HOSTS.contains(parsedApk.host.lowercase())) rawApkUrl else FALLBACK_APK
                 val sha256 = root.optString("sha256")
                     .trim()
                     .lowercase()

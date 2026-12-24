@@ -4,6 +4,7 @@ import {listMyStores} from './store-scope.js';
 import {readConnectionSecrets} from './integration-provider-validation.js';
 import {buildJtCreatePayload,createJtShipment,lookupJtShipmentByReference,jtCredentials,__jtApiInternals} from './jt-express-eg-api.js';
 import {claimJtCreate,pendingJtCreateClaim,persistJtClaimAwb,finalizeJtOfficialLabel,repairJtPrintedState} from './jt-shipping-claim.js';
+import {paymentFromHistory} from './order-payment-status.js';
 
 const PRINT_ORDER_PATH='/webopenplatformapi/api/order/printOrder';
 const ALLOWED_ROLES=new Set(['admin','client','ops','support']);
@@ -118,7 +119,7 @@ function buildShipment(row,body={}){
     area:clean(body.area||row.jnt_area,220),districtCode:clean(body.districtCode||body.areaCode||row.jnt_district_code||row.jnt_area_code,100),
     street:clean(body.street||row.jnt_street||row.address,900),
     itemName:clean(body.itemName||row.product,500),itemType:clean(body.itemType||'Other',120),quantity:body.quantity??row.qty,weight:body.weight??row.parcel_weight??1,
-    codAmount:body.codAmount??row.total,currency:clean(body.currency||'EGP',12),storeId:row.store_id||null,notes:clean(body.notes||row.note,500)
+    codAmount:body.codAmount??(paymentFromHistory(row.history).status==='paid'?0:row.total),currency:clean(body.currency||'EGP',12),storeId:row.store_id||null,notes:clean(body.notes||row.note,500)
   };
 }
 

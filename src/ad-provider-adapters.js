@@ -8,7 +8,7 @@ async function connected(env,clientId,provider){
   const secrets={};for(const s of results)secrets[s.secret_name]=await decryptSecret(env,s.ciphertext_b64,s.iv_b64);
   return {row,config,secrets};
 }
-async function graph(url,token,params){const body=new URLSearchParams();for(const [k,v] of Object.entries(params||{}))if(v!==undefined&&v!==null)body.set(k,typeof v==='object'?JSON.stringify(v):String(v));body.set('access_token',token);const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const d=await r.json().catch(()=>({}));if(!r.ok||d.error)throw Object.assign(new Error(d?.error?.message||`Meta API HTTP ${r.status}`),{code:'META_ADS_API_ERROR',status:r.status});return d;}
+async function graph(url,token,params){const body=new URLSearchParams();for(const [k,v] of Object.entries(params||{}))if(v!==undefined&&v!==null)body.set(k,typeof v==='object'?JSON.stringify(v):String(v));body.set('access_token',token);const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body,signal:AbortSignal.timeout(15000)});const d=await r.json().catch(()=>({}));if(!r.ok||d.error)throw Object.assign(new Error(d?.error?.message||`Meta API HTTP ${r.status}`),{code:'META_ADS_API_ERROR',status:r.status});return d;}
 
 async function meta(env,job,payload,action){
   const c=await connected(env,job.client_id,'meta_ads'),token=c.secrets.access_token;if(!token)throw Object.assign(new Error('Meta access token غير مهيأ'),{code:'META_TOKEN_MISSING'});
@@ -21,7 +21,8 @@ async function meta(env,job,payload,action){
     // New campaigns start PAUSED intentionally. Human approval allows creation, not uncontrolled spend.
     return {provider:'meta_ads',action,result:await graph(`${base}/act_${account}/campaigns`,token,{name,objective,status:'PAUSED',special_ad_categories:payload.specialAdCategories||[]})};
   }
-  const campaignId=String(payload.externalCampaignId||payload.campaignId||'');if(!campaignId)throw Object.assign(new Error('externalCampaignId مطلوب'),{code:'CAMPAIGN_ID_REQUIRED'});
+  const campaignId=String(payload.externalCampaignId||payload.campaignId||'').trim();if(!campaignId)throw Object.assign(new Error('externalCampaignId مطلوب'),{code:'CAMPAIGN_ID_REQUIRED'});
+  if(!/^\d{4,32}$/.test(campaignId))throw Object.assign(new Error('externalCampaignId غير صالح'),{status:400,code:'CAMPAIGN_ID_INVALID'});
   if(action==='pause_campaign'||action==='resume_campaign')return {provider:'meta_ads',action,result:await graph(`${base}/${campaignId}`,token,{status:action==='pause_campaign'?'PAUSED':'ACTIVE'})};
   if(action==='update_budget'){
     const amount=Number(payload.budget);if(!Number.isFinite(amount)||amount<=0)throw Object.assign(new Error('budget مطلوب وأكبر من صفر'),{code:'BUDGET_REQUIRED'});

@@ -121,12 +121,13 @@ export default {
     if(aiMarketing)return aiMarketing;
     const clarity=await handleClarityApi({request,env,ctx,delegate:app});
     if(clarity)return clarity;
+    const unitTrackingDelegate={fetch:async(req,e,c)=>{const res=await handleInventoryUnitTracking({request:req,env:e,ctx:c,delegate:app});return res||app.fetch(req,e,c);}};
+    const operational=await handleOperationalWorkflowV110({request,env,ctx,delegate:unitTrackingDelegate});
+    if(operational)return operational;
     const unitTracking=await handleInventoryUnitTracking({request,env,ctx,delegate:app});
     if(unitTracking)return unitTracking;
     const periodBoard=await handleCustomerServicePeriodV111({request,env,ctx,delegate:app});
     if(periodBoard)return periodBoard;
-    const operational=await handleOperationalWorkflowV110({request,env,ctx,delegate:app});
-    if(operational)return operational;
     const automation=await handleAutomationWorkflowsV104({request,env,ctx,delegate:app});
     if(automation)return automation;
     const hrDirectory=await handleHRDirectory({request,env:env,ctx,delegate:app});if(hrDirectory)return hrDirectory;

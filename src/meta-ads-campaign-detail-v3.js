@@ -74,7 +74,7 @@ function graphUrl(version,path='',params={}){const suffix=String(path||'').repla
 async function graphGet(fetcher,url,token){
   const target=url instanceof URL?url:new URL(String(url));
   if(target.protocol!=='https:'||target.hostname!=='graph.facebook.com')throw Object.assign(new Error('Meta creative lookup returned an unexpected host'),{status:502,code:'META_CREATIVE_HOST_INVALID'});
-  const response=await fetcher(target.toString(),{headers:{Authorization:`Bearer ${token}`,Accept:'application/json'}}),data=await response.json().catch(()=>({}));
+  const response=await fetcher(target.toString(),{headers:{Authorization:`Bearer ${token}`,Accept:'application/json'},signal:AbortSignal.timeout(15000)}),data=await response.json().catch(()=>({}));
   if(!response.ok||data?.error)throw Object.assign(new Error(clean(data?.error?.message)||`Meta API HTTP ${response.status}`),{status:response.status||502,code:'META_CREATIVE_LOOKUP_FAILED'});
   return data;
 }

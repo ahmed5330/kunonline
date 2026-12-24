@@ -23,7 +23,8 @@ assert.ok(
   !legacy.includes('handleOrdersPage'),
   'the paged orders route must not be mounted inside the chain that only runs after Preview forwarding'
 );
-assert.match(route, /url\.pathname !== '\/api\/orders\/page'/, 'the route must guard its own path');
+assert.match(route, /url\.pathname === '\/api\/orders\/page'/, 'the route must match /api/orders/page');
+assert.match(route, /if\s*\(\(!isPage\s*&&\s*!isSummary\)\s*\|\|\s*request\.method\s*!==\s*'GET'\)\s*return null;/, 'the route must guard unmatched paths and non-GET methods');
 assert.match(route, /export async function handleOrdersPage/, 'the route module must export handleOrdersPage');
 assert.match(route, /requirePermission\(me, 'orders', 'read'\)/, 'the route must require orders read permission');
 

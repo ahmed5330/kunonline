@@ -282,7 +282,7 @@ const stmt=(sql)=>({
   }
 });
 const env={DB:{prepare:s=>stmt(s)},ASSETS:{fetch:async()=>new Response('<html>dashboard</html>')},
-  SESSION_SECRET:'test-secret',EASYORDERS_WEBHOOK_SECRET:'eo-secret',
+  SESSION_SECRET:'test-secret',EASYORDERS_WEBHOOK_SECRET:'eo-secret',TRACKING_WEBHOOK_SECRET:'trk-secret',
   INGEST_TOKEN:'ingest-secret',TOKEN_ENC_KEY:'test-encryption-key-32-chars-long'};
 const call=(p,o={},c)=>worker.fetch(new Request('https://app.kun-online.com'+p,
   {...o,headers:{'Content-Type':'application/json',...(c?{Cookie:c}:{}),...(o.headers||{})}}),env);
@@ -609,7 +609,8 @@ await call('/api/orders/EO-1',{method:'PATCH',body:JSON.stringify({awb:'JT123EG'
 check('البوليصة بتنقل الحالة تلقائياً', orders.get('EO-1').awb==='JT123EG'&&orders.get('EO-1').state==='shipped');
 check('العميل ممنوع يعدّل الأوردر',
   (await call('/api/orders/EO-1',{method:'PATCH',body:JSON.stringify({state:'delivered'})},clientCookie)).status===403);
-await call('/webhooks/tracking',{method:'POST',body:JSON.stringify({trackNo:'JT123EG',latestEvent:'تم التسليم للعميل'})});
+check('ويب هوك التتبع بدون سر مرفوض', (await call('/webhooks/tracking',{method:'POST',body:JSON.stringify({trackNo:'JT123EG',latestEvent:'تم التسليم للعميل'})})).status===401);
+await call('/webhooks/tracking',{method:'POST',headers:{'x-tracking-secret':'trk-secret'},body:JSON.stringify({trackNo:'JT123EG',latestEvent:'تم التسليم للعميل'})});
 check('تتبع J&T حدّث الحالة', orders.get('EO-1').state==='signed');
 
 head('المرتجعات — انتظار الفحص قبل رجوع المخزون + نوع المرتجع + قيمة الاسترداد');

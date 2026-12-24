@@ -1,5 +1,6 @@
 import {WorkerEntrypoint} from 'cloudflare:workers';
 import commerceV33 from './index-commerce-v33.js';
+import {verifyEasyOrdersWebhookRequest} from './commerce-order-sync.js';
 import {permissionSnapshot,requirePermission,resolveTenant} from './access-control.js';
 import {resolveStoreScope} from './store-scope.js';
 import {syncMetaAdsForClient} from './meta-ads-sync.js';
@@ -96,9 +97,11 @@ async function fetchV34(request,env,ctx){
       await clearStaleBatchStockIfProductZero(env,{clientId,storeId:product.store_id||scope.storeId||null,productId,actor:me});
       return commerceV33.fetch(request,env,ctx);
     }
-    const easyWebhook=path.match(/^\/webhooks\/easyorders\/([^/]+)\/[^/]+\/?$/);
+    const easyWebhook=path.match(/^\/webhooks\/easyorders\/([^/]+)\/([^/]+)\/?$/);
     if(easyWebhook&&method==='POST'){
-      const connectionId=decodeURIComponent(easyWebhook[1]),payload=await request.clone().json().catch(()=>({})),prepared=await prepareIncomingEasyOrdersDedupe(env,{connectionId,payload}).catch(()=>({matched:false,payload})),response=await commerceV33.fetch(request,env,ctx);
+      const connectionId=decodeURIComponent(easyWebhook[1]),routeToken=decodeURIComponent(easyWebhook[2]);
+      await verifyEasyOrdersWebhookRequest(env,{connectionId,routeToken,secret:request.headers.get('secret')||''});
+      const payload=await request.clone().json().catch(()=>({})),prepared=await prepareIncomingEasyOrdersDedupe(env,{connectionId,payload}).catch(()=>({matched:false,payload})),response=await commerceV33.fetch(request,env,ctx);
       if(response.ok){await rememberEasyOrdersShortId(env,connectionId,payload).catch(error=>console.error('Easy Orders webhook checkpoint update failed',error?.code||'CONCURRENT_CONFIG_WRITE'));const data=await response.clone().json().catch(()=>({})),orderId=data.id||prepared.orderId||null,clientId=prepared.clientId||null,storeId=prepared.storeId||null;if(orderId&&clientId)await persistEasyOrdersLineItems(env,{clientId,storeId,orderId,payload,skip:prepared.matched}).catch(()=>{});if(prepared.matched)return json({...data,id:orderId,deduplicatedExact:true,dedupeMode:'strict-full-order'},response.status);}
       return response;
     }

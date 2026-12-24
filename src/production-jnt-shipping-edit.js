@@ -1,4 +1,4 @@
-import {resolveTenant} from './access-control.js';
+import {requirePermission,resolveTenant} from './access-control.js';
 import {resolveStoreScope} from './store-scope.js';
 
 const respond=(payload,status=200)=>new Response(JSON.stringify(payload),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
@@ -16,12 +16,12 @@ async function validatedAddress(source,fetcher){
     throw error('اختر محافظة ومدينة ومنطقة من دليل J&T واكتب عنوان العميل بالتفصيل',400,'JNT_ADDRESS_REQUIRED');
   if(!Number.isFinite(weight)||weight<=0||weight>1000)throw error('اكتب وزن الشحنة بالكيلو بصورة صحيحة',400,'JNT_WEIGHT_INVALID');
   try{
-    const manifestResponse=await fetcher(`${dataRoot}/index.json?v=2026-09-09`);
+    const manifestResponse=await fetcher(`${dataRoot}/index.json?v=2026-09-09`,{signal:AbortSignal.timeout(10000)});
     if(!manifestResponse.ok)throw Error('J&T manifest unavailable');
     const manifest=await manifestResponse.json();
     const p=(manifest.provinces||[]).find(x=>x.name===province&&String(x.code)===provinceCode);
     if(!p||!/^(p\d{2}\.json)$/.test(p.file))throw error('المحافظة أو الكود غير موجودين بدليل J&T',400,'JNT_PROVINCE_INVALID');
-    const cityResponse=await fetcher(`${dataRoot}/${p.file}?v=2026-09-09`);
+    const cityResponse=await fetcher(`${dataRoot}/${p.file}?v=2026-09-09`,{signal:AbortSignal.timeout(10000)});
     if(!cityResponse.ok)throw Error('J&T cities unavailable');
     const choices=await cityResponse.json();
     const c=(choices.cities||[]).find(x=>x.name===city&&String(x.code)===cityCode&&(!cityKey||x.key===cityKey));
@@ -44,6 +44,7 @@ export async function handleProductionJntShippingEdit({request,env,ctx,delegate,
     const identity=await delegate.fetch(new Request(identityUrl,{method:'GET',headers:request.headers}),env,ctx);
     const me=await identity.json().catch(()=>({}));
     if(!identity.ok||!me?.role)throw error('سجّل الدخول أولًا',401,'AUTH_REQUIRED');
+    requirePermission(me,'orders','update');
     const body=await request.clone().json().catch(()=>({}));
     const clientId=resolveTenant(me,body.clientId||url.searchParams.get('clientId')||me.clientId||null);
     const storeId=clean(body.storeId||url.searchParams.get('storeId'),180);

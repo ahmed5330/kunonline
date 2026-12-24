@@ -7,6 +7,7 @@ const source=readFileSync(new URL('../src/admin-client-command-center.js',import
 const queries=[...source.matchAll(/env\.DB\.prepare\(`(SELECT[\s\S]*?)`\)/g)].map(m=>m[1]);
 const db=new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE orders(id TEXT,client_id TEXT,customer_id TEXT,date TEXT,created_at TEXT,state TEXT,total REAL,collected_amount REAL);
+CREATE TABLE order_duplicate_links(duplicate_order_id TEXT PRIMARY KEY,canonical_order_id TEXT);
 CREATE TABLE transactions(client_id TEXT,date TEXT,created_at TEXT,type TEXT,amount REAL);`);
 const add=db.prepare('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?)');
 for(const [id,date,created] of [
