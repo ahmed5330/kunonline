@@ -96,7 +96,10 @@ async function routeV27(request,env,ctx,me,url,body){
   }
   if(path==='/api/wallet/topup'&&method==='POST'){
     requireAdmin(me);if(!body.clientId)return json({error:'محتاج clientId'},400);
-    return json(await adminCreditWallet(env,String(body.clientId),Number(body.amount),me.email||me.uid||'admin',body.note||'Manual admin credit'));
+    const credit=await adminCreditWallet(env,String(body.clientId),Number(body.amount),me.email||me.uid||'admin',body.note||'Manual admin credit',{requestId:body.requestId||body.idempotencyKey||''});
+    let access=null,settlementPending=false;
+    try{access=await (await import('./subscription-billing.js')).reconcileSubscriptionAfterTopup(env,String(body.clientId));}catch{settlementPending=true;}
+    return json({...credit,access,settlementPending});
   }
 
   if(path==='/api/admin/clients'&&method==='GET'){requireAdmin(me);return json(await listAdminClients(env));}

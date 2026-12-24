@@ -1,4 +1,4 @@
-import {now,rid,round2,ensureWalletAccount,safeMirrorAfterLedgerCommit} from './wallet-core.js';
+import {now,rid,round2,mirrorLegacyBalance,ensureWalletAccount,safeMirrorAfterLedgerCommit} from './wallet-core.js';
 
 export async function adminCreditWallet(env,clientId,amount,actor='admin',note='Manual admin credit',options={}){
   amount=round2(amount);if(!Number.isFinite(amount)||amount<=0)throw Object.assign(new Error('المبلغ لازم يكون رقمًا صالحًا أكبر من صفر'),{status:400,code:'ADMIN_CREDIT_AMOUNT_INVALID'});

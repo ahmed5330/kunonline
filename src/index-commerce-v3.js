@@ -42,9 +42,9 @@ export function orderEconomics(o){
   const gross=num(o.total);
   const discount=num(o.discount_amount);
   const refunds=num(o.refund_amount);
-  // Cancelled and returned orders are not recognized operating sales; actual
+  // Cancelled, returned, and unconfirmed leads are not recognized operating sales; actual
   // shipping/handling already incurred remains a cost of doing business.
-  const eligible=!['cancelled','returned'].includes(String(o.state||'').toLowerCase());
+  const eligible=!['cancelled','returned','pending','no_answer','deferred'].includes(String(o.state||'').toLowerCase());
   const netRevenue=eligible?Math.max(0,gross-discount-refunds):0;
   // orders.product_cost stores the order-level COGS, not a unit cost.
   const cogs=eligible?Math.max(0,num(o.product_cost)):0;
@@ -67,7 +67,7 @@ async function profitIntelligence(env,clientId,url){
   const {results}=await env.DB.prepare(sql).bind(...binds).all();
   const rows=(results||[]).map(o=>({...o,economics:orderEconomics(o)}));
   const sum=rows.reduce((a,o)=>{const e=o.economics;a.orders++;a.gross+=e.gross;a.discount+=e.discount;a.refunds+=e.refunds;a.netRevenue+=e.netRevenue;a.cogs+=e.cogs;a.shipping+=e.shipping;a.other+=e.other;a.contribution+=e.contribution;return a},{orders:0,gross:0,discount:0,refunds:0,netRevenue:0,cogs:0,shipping:0,other:0,contribution:0});
-  let txSql=`SELECT COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0) expenses, COALESCE(SUM(CASE WHEN type='income' THEN amount ELSE 0 END),0) income FROM transactions WHERE ${storeId?'client_id=? AND store_id=?':'client_id=?'}`;
+  let txSql=`SELECT COALESCE(SUM(CASE WHEN type='expense' AND LOWER(TRIM(COALESCE(category,''))) NOT IN ('مشتريات','مشتريات بضاعة','شراء بضاعة','مخزون','inventory purchase','stock purchase') THEN amount ELSE 0 END),0) expenses, COALESCE(SUM(CASE WHEN type='income' THEN amount ELSE 0 END),0) income FROM transactions WHERE ${storeId?'client_id=? AND store_id=?':'client_id=?'}`;
   const txBinds=[clientId];
   if(storeId)txBinds.push(storeId);
   if(from){txSql+=' AND date>=?';txBinds.push(from)}
@@ -121,18 +121,103 @@ export async function createReconciliation(request,env,me,clientId,storeId){
   const batchStoreIds=[...new Set((results||[]).map(o=>String(o.store_id||'')))];
   if(batchStoreIds.length!==1||!batchStoreIds[0])return json({error:'لا يمكن تسوية طلبات من متاجر مختلفة في دفعة واحدة',code:'COD_MIXED_STORES'},400);
   const batchStoreId=batchStoreIds[0];
-  const expected=round2((results||[]).reduce((s,o)=>s+Math.max(0,num(o.total)-num(o.discount_amount)-num(o.refund_amount)),0));
+  const grossExpected=round2((results||[]).reduce((s,o)=>s+Math.max(0,num(o.total)-num(o.discount_amount)-num(o.refund_amount)),0));
   const hasActual=b.actualAmount!==undefined&&b.actualAmount!==null&&b.actualAmount!=='';
   if(hasActual&&(typeof b.actualAmount==='boolean'||!Number.isFinite(Number(b.actualAmount))||Number(b.actualAmount)<0))return json({error:'المبلغ المحصل يجب أن يكون رقمًا صحيحًا وغير سالب',code:'COD_AMOUNT_INVALID'},400);
   const actual=hasActual?round2(Number(b.actualAmount)):null;
+  // Support net-of-fee COD deposits: validate explicit shipping/COD deductions or auto-match carrier shipping cost.
+  const deductionFields=[b.shippingDeductions,b.codFeeDeductions,b.otherDeductions,b.deductions];
+  for(const raw of deductionFields){
+    if(raw!==undefined&&raw!==null&&raw!==''&&(typeof raw==='boolean'||!Number.isFinite(Number(raw))||Number(raw)<0)){
+      return json({error:'قيمة الخصومات/مصاريف الشحن يجب أن تكون رقمًا غير سالب',code:'COD_DEDUCTION_INVALID'},400);
+    }
+  }
+  const explicitDeductions=round2(deductionFields.reduce((s,v)=>s+(v!==undefined&&v!==null&&v!==''?Number(v):0),0));
+  const carrierShipByOrder=new Map();
+  let carrierShippingTotal=0;
+  try{
+    const {results:shipRows=[]}=await env.DB.prepare(`SELECT id,shipping_cost,carrier_shipping_cost FROM orders WHERE client_id=? AND id IN (${placeholders})`).bind(clientId,...orderIds).all();
+    for(const sr of shipRows){
+      const cost=sr.carrier_shipping_cost!==null&&sr.carrier_shipping_cost!==undefined?Math.max(0,num(sr.carrier_shipping_cost)):Math.max(0,num(sr.shipping_cost));
+      carrierShipByOrder.set(String(sr.id),round2(cost));
+      carrierShippingTotal=round2(carrierShippingTotal+cost);
+    }
+  }catch(_){/* minimal schema without carrier shipping columns */}
+  let deductionsApplied=0,netExpected=grossExpected,deductionMode='gross';
+  if(explicitDeductions>0){
+    deductionsApplied=explicitDeductions;
+    netExpected=Math.max(0,round2(grossExpected-deductionsApplied));
+    deductionMode='explicit_deductions';
+  }else if(actual!==null&&carrierShippingTotal>0&&Math.abs(actual-Math.max(0,round2(grossExpected-carrierShippingTotal)))<0.01){
+    deductionsApplied=carrierShippingTotal;
+    netExpected=Math.max(0,round2(grossExpected-deductionsApplied));
+    deductionMode='net_of_carrier_shipping';
+  }
+  const expected=netExpected;
   const difference=actual===null?null:round2(actual-expected);
   const status=actual===null?'open':Math.abs(difference)<0.01?'reconciled':'disputed';
   const rid=id('COD'),ts=now();
   const stmts=[env.DB.prepare(`INSERT INTO cod_reconciliations (id,client_id,store_id,provider,reference,status,expected_amount,actual_amount,difference,currency,reconciled_at,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(rid,clientId,batchStoreId,b.provider||null,b.reference||null,status,expected,actual,difference,b.currency||'EGP',status==='reconciled'?ts:null,b.note||'',me.email||me.uid||'',ts,ts)];
-  for(const o of results||[]){const itemExpected=round2(Math.max(0,num(o.total)-num(o.discount_amount)-num(o.refund_amount))),itemStatus=status==='reconciled'?'reconciled':status==='disputed'?'disputed':'pending',itemActual=status==='reconciled'?itemExpected:null;stmts.push(env.DB.prepare(`INSERT INTO cod_reconciliation_items (id,reconciliation_id,client_id,store_id,order_id,awb,expected_amount,actual_amount,difference,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(id('CODI'),rid,clientId,batchStoreId,o.id,o.awb||null,itemExpected,itemActual,status==='reconciled'?0:null,itemStatus,ts));if(status==='reconciled'){let history=[];try{history=JSON.parse(o.history||'[]')}catch{}history.push({state:'collected',at:ts,note:`COD reconciliation ${rid}`});stmts.push(env.DB.prepare("UPDATE orders SET state='collected',collected_at=?,collected_amount=?,checkpoint='تم التحصيل عبر تسوية COD',history=? WHERE id=? AND client_id=? AND store_id IS ? AND state='signed'").bind(ts,itemExpected,JSON.stringify(history),o.id,clientId,batchStoreId));}}
+  let allocatedActual=0;
+  const rowsList=results||[];
+  for(let idx=0;idx<rowsList.length;idx++){
+    const o=rowsList[idx];
+    const itemGross=round2(Math.max(0,num(o.total)-num(o.discount_amount)-num(o.refund_amount)));
+    let itemNetExpected=itemGross;
+    if(deductionMode==='net_of_carrier_shipping'){
+      itemNetExpected=Math.max(0,round2(itemGross-(carrierShipByOrder.get(String(o.id))||0)));
+    }else if(deductionsApplied>0&&grossExpected>0){
+      itemNetExpected=idx===rowsList.length-1?Math.max(0,round2(expected-allocatedActual)):Math.max(0,round2(itemGross-(deductionsApplied*(itemGross/grossExpected))));
+    }
+    const itemStatus=status==='reconciled'?'reconciled':status==='disputed'?'disputed':'pending';
+    const itemActual=status==='reconciled'?(idx===rowsList.length-1?round2(actual-allocatedActual):itemNetExpected):null;
+    if(itemActual!==null)allocatedActual=round2(allocatedActual+itemActual);
+    stmts.push(env.DB.prepare(`INSERT INTO cod_reconciliation_items (id,reconciliation_id,client_id,store_id,order_id,awb,expected_amount,actual_amount,difference,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(id('CODI'),rid,clientId,batchStoreId,o.id,o.awb||null,itemNetExpected,itemActual,status==='reconciled'?0:null,itemStatus,ts));
+    if(status==='reconciled'){
+      let history=[];try{history=JSON.parse(o.history||'[]')}catch{}
+      history.push({state:'collected',at:ts,note:`COD reconciliation ${rid}${deductionsApplied>0?` (net after ${deductionsApplied} deductions)`:''}`});
+      stmts.push(env.DB.prepare("UPDATE orders SET state='collected',collected_at=?,collected_amount=?,checkpoint='تم التحصيل عبر تسوية COD',history=? WHERE id=? AND client_id=? AND store_id IS ? AND state='signed'").bind(ts,itemActual,JSON.stringify(history),o.id,clientId,batchStoreId));
+    }
+  }
   await env.DB.batch(stmts);
-  await audit(env,me,clientId,batchStoreId,'cod_reconciliation.create','cod_reconciliation',rid,{orderCount:orderIds.length,expected,actual,difference,status});
-  return json({ok:true,id:rid,status,storeId:batchStoreId,expectedAmount:expected,actualAmount:actual,difference},201);
+  await audit(env,me,clientId,batchStoreId,'cod_reconciliation.create','cod_reconciliation',rid,{orderCount:orderIds.length,grossExpected,deductionsApplied,deductionMode,expected,actual,difference,status});
+  return json({ok:true,id:rid,status,storeId:batchStoreId,grossExpectedAmount:grossExpected,deductionsAmount:deductionsApplied,deductionMode,expectedAmount:expected,actualAmount:actual,difference},201);
+}
+
+export async function resolveReconciliation(request,env,me,clientId,storeId,reconciliationId){
+  if(!canFinanceWrite(me)) return json({error:'مش مسموح بتسوية التحصيلات'},403);
+  const b=await request.json().catch(()=>({}));
+  const batch=await env.DB.prepare(`SELECT * FROM cod_reconciliations WHERE id=? AND client_id=?${storeId?' AND store_id=?':''} LIMIT 1`).bind(...(storeId?[reconciliationId,clientId,storeId]:[reconciliationId,clientId])).first();
+  if(!batch)return json({error:'دفعة التسوية غير موجودة',code:'COD_BATCH_NOT_FOUND'},404);
+  if(batch.status==='reconciled')return json({error:'دفعة التسوية مغلقة ومطابقة بالفعل',code:'COD_ALREADY_RECONCILED'},409);
+  const {results:items=[]}=await env.DB.prepare('SELECT i.*,o.history,o.state order_state FROM cod_reconciliation_items i JOIN orders o ON o.id=i.order_id AND o.client_id=i.client_id WHERE i.reconciliation_id=? AND i.client_id=?').bind(reconciliationId,clientId).all();
+  const hasActual=b.actualAmount!==undefined&&b.actualAmount!==null&&b.actualAmount!=='';
+  if(!hasActual||typeof b.actualAmount==='boolean'||!Number.isFinite(Number(b.actualAmount))||Number(b.actualAmount)<0)return json({error:'المبلغ المحصل الفعلي مطلوب وغير سالب',code:'COD_AMOUNT_INVALID'},400);
+  const deductions=b.deductions!==undefined&&b.deductions!==null&&b.deductions!==''?round2(Number(b.deductions)):0;
+  if(!Number.isFinite(deductions)||deductions<0)return json({error:'قيمة الخصومات غير صالحة',code:'COD_DEDUCTION_INVALID'},400);
+  const actual=round2(Number(b.actualAmount));
+  const netExpected=Math.max(0,round2(num(batch.expected_amount)-deductions));
+  const difference=round2(actual-netExpected);
+  const forceApprove=b.approveDifference===true;
+  const nextStatus=(Math.abs(difference)<0.01||forceApprove)?'reconciled':'disputed';
+  const ts=now();
+  const stmts=[env.DB.prepare('UPDATE cod_reconciliations SET status=?,expected_amount=?,actual_amount=?,difference=?,reconciled_at=?,note=?,updated_at=? WHERE id=? AND client_id=?').bind(nextStatus,netExpected,actual,difference,nextStatus==='reconciled'?ts:null,String(b.note??batch.note??''),ts,reconciliationId,clientId)];
+  const totalItemExpected=round2(items.reduce((s,it)=>s+num(it.expected_amount),0));
+  let allocated=0;
+  for(let i=0;i<items.length;i++){
+    const it=items[i];
+    const itemActual=nextStatus==='reconciled'?(i===items.length-1?round2(actual-allocated):(totalItemExpected>0?round2(actual*(num(it.expected_amount)/totalItemExpected)):round2(actual/Math.max(1,items.length)))):null;
+    if(itemActual!==null)allocated=round2(allocated+itemActual);
+    stmts.push(env.DB.prepare('UPDATE cod_reconciliation_items SET actual_amount=?,difference=?,status=? WHERE id=? AND client_id=?').bind(itemActual,itemActual===null?null:round2(itemActual-num(it.expected_amount)),nextStatus,it.id,clientId));
+    if(nextStatus==='reconciled'&&it.order_state==='signed'){
+      let history=[];try{history=JSON.parse(it.history||'[]')}catch{}
+      history.push({state:'collected',at:ts,note:`COD reconciliation resolved ${reconciliationId}`});
+      stmts.push(env.DB.prepare("UPDATE orders SET state='collected',collected_at=?,collected_amount=?,checkpoint='تم التحصيل عبر تسوية COD',history=? WHERE id=? AND client_id=? AND state='signed'").bind(ts,itemActual,JSON.stringify(history),it.order_id,clientId));
+    }
+  }
+  await env.DB.batch(stmts);
+  await audit(env,me,clientId,batch.store_id,'cod_reconciliation.resolve','cod_reconciliation',reconciliationId,{actual,deductions,netExpected,difference,status:nextStatus});
+  return json({ok:true,id:reconciliationId,status:nextStatus,expectedAmount:netExpected,actualAmount:actual,difference});
 }
 
 async function fetchV3(request,env,ctx){
@@ -153,6 +238,10 @@ async function fetchV3(request,env,ctx){
     }
     if(path==='/api/cod-reconciliation'&&request.method==='POST'){
       const me=await meFromBase(request,env,ctx);requirePermission(me,'cod','write');const b=await request.clone().json().catch(()=>({}));const clientId=targetClient(me,b.clientId||b.client_id||(me.role==='client'?me.clientId:null));const scope=await resolveStoreScope(env,me,clientId,b.storeId||b.store_id||url.searchParams.get('storeId')||request.headers.get('X-Kun-Store-Id')||null,{write:true});return createReconciliation(new Request(request.url,{method:'POST',headers:request.headers,body:JSON.stringify(b)}),env,me,clientId,scope.storeId);
+    }
+    const resolveMatch=path.match(/^\/api\/cod-reconciliation\/([^/]+)\/resolve$/);
+    if(resolveMatch&&request.method==='PATCH'){
+      const me=await meFromBase(request,env,ctx);requirePermission(me,'cod','write');const b=await request.clone().json().catch(()=>({}));const clientId=targetClient(me,b.clientId||b.client_id||(me.role==='client'?me.clientId:null));const scope=await resolveStoreScope(env,me,clientId,b.storeId||b.store_id||url.searchParams.get('storeId')||request.headers.get('X-Kun-Store-Id')||null,{write:true});return resolveReconciliation(new Request(request.url,{method:'PATCH',headers:request.headers,body:JSON.stringify(b)}),env,me,clientId,scope.storeId,decodeURIComponent(resolveMatch[1]));
     }
     return workerV2.fetch(request,env,ctx);
   }catch(e){return json({error:e.message||'حدث خطأ',code:e.code||'FINANCE_ROUTE_ERROR'},e.status||500);}
