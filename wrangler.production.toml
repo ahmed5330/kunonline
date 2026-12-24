@@ -27,7 +27,9 @@ binding = "PREVIEW_APP"
 service = "kunonline-preview"
 
 [triggers]
-crons = ["*/5 * * * *", "*/15 * * * *", "0 */2 * * *"]
+# Consolidated to 2 crons (5m + 2h) so account total stays within Cloudflare Free tier 5-cron cap
+# alongside kunonline-sync-preview (3 crons); 15m near-live sync dispatches on minute % 15 === 0.
+crons = ["*/5 * * * *", "0 */2 * * *"]
 
 [vars]
 APP_ENV = "production"

@@ -202,8 +202,13 @@ async function delegateScheduled(event,env,ctx,cronOverride=null){
   return delegated&&typeof delegated.then==='function'?await delegated:delegated;
 }
 async function runFiveMinute(event,env,ctx){
+  const scheduledMinute=new Date(Number(event?.scheduledTime)||Date.now()).getUTCMinutes();
+  const runNearLive=scheduledMinute%15===0;
   let canonical=null,canonicalError=null;
   try{canonical=await delegateScheduled(event,env,ctx);}catch(error){canonicalError=text(error?.message||error).slice(0,400);console.error('Canonical Easy Orders recovery failed; checking legacy fallback',error);}
+  if(runNearLive){
+    try{await delegateScheduled(event,env,ctx,'* * * * *');}catch(error){console.error('Fifteen-minute near-live sync failed inside 5m tick',error);}
+  }
   const status=text(canonical?.status),connections=Number(canonical?.connections||0);
   const needsLegacy=!canonical||connections===0||status==='waiting_for_short_id'||status==='error';
   if(!needsLegacy){

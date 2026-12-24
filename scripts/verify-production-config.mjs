@@ -20,7 +20,6 @@ const requiredConfig=[
   ['Production D1 name',/^database_name\s*=\s*"kunonline"\s*$/m],
   ['Production D1 ID',/^database_id\s*=\s*"c426601d-182f-486e-a5c1-bb1bca0ecb0b"\s*$/m],
   ['Easy Orders five-minute recovery Cron',/^crons\s*=\s*\[[^\]]*"\*\/5 \* \* \* \*"[^\]]*\]\s*$/m],
-  ['Near-live fifteen-minute sync Cron',/^crons\s*=\s*\[[^\]]*"\*\/15 \* \* \* \*"[^\]]*\]\s*$/m],
   ['Two-hour deep sync Cron',/^crons\s*=\s*\[[^\]]*"0 \*\/2 \* \* \*"[^\]]*\]\s*$/m],
 ];
 for(const [label,pattern] of requiredConfig)if(!pattern.test(config))throw new Error(`Production safety check failed: ${label} is missing or unexpected.`);
@@ -57,6 +56,7 @@ const syncGuards=[
   [productionSync.includes('forwardCursors'),'Legacy parity recovery must persist a progressive forward cursor so gaps larger than ten ids cannot stall forever.'],
   [productionSync.includes("if(cron==='*/5 * * * *')task=runFiveMinute(event,env,ctx);"),'Five-minute Production recovery must run through the canonical scheduler first.'],
   [productionSync.includes("else if(cron==='*/15 * * * *')task=delegateScheduled(event,env,ctx,'* * * * *');"),'Fifteen-minute Production sync must map to the canonical near-live scheduler contract.'],
+  [productionSync.includes('scheduledMinute%15===0'),'Five-minute Production tick must dispatch fifteen-minute near-live sync on 15m boundaries to stay within the 5-cron Free tier account limit.'],
   [productionSync.includes('const MAX_REQUESTS_PER_RUN=30;'),'Recovery must keep a 30-request global run cap.'],
   [productionSync.includes('const MAX_REQUESTS_PER_CLIENT=10;'),'Steady-state legacy fallback must keep a 10-request per-client cap.'],
   [productionSync.includes('const CATCHUP_REQUESTS_PER_CLIENT=30;'),'Historical catch-up may use the remaining global budget but must remain capped.'],
