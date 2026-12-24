@@ -8,7 +8,7 @@ async function connected(env,clientId,provider){
   const secrets={};for(const s of results)secrets[s.secret_name]=await decryptSecret(env,s.ciphertext_b64,s.iv_b64);
   return {row,config,secrets};
 }
-async function graph(url,token,params){const body=new URLSearchParams();for(const [k,v] of Object.entries(params||{}))if(v!==undefined&&v!==null)body.set(k,typeof v==='object'?JSON.stringify(v):String(v));body.set('access_token',token);const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const d=await r.json().catch(()=>({}));if(!r.ok||d.error)throw Object.assign(new Error(d?.error?.message||`Meta API HTTP ${r.status}`),{code:'META_ADS_API_ERROR',status:r.status});return d;}
+async function graph(url,token,params){const body=new URLSearchParams();for(const [k,v] of Object.entries(params||{}))if(v!==undefined&&v!==null)body.set(k,typeof v==='object'?JSON.stringify(v):String(v));body.set('access_token',token);const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body,signal:AbortSignal.timeout(15000)});const d=await r.json().catch(()=>({}));if(!r.ok||d.error)throw Object.assign(new Error(d?.error?.message||`Meta API HTTP ${r.status}`),{code:'META_ADS_API_ERROR',status:r.status});return d;}
 
 async function meta(env,job,payload,action){
   const c=await connected(env,job.client_id,'meta_ads'),token=c.secrets.access_token;if(!token)throw Object.assign(new Error('Meta access token غير مهيأ'),{code:'META_TOKEN_MISSING'});

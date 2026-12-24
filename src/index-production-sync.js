@@ -36,7 +36,7 @@ function providerSaysMissing(data){
   return message.includes('record not found')||message==='not found'||message.includes('order not found');
 }
 async function easyGet(url,apiKey){
-  const response=await fetch(url,{method:'GET',headers:{Accept:'application/json','Api-Key':apiKey}});
+  const response=await fetch(url,{method:'GET',headers:{Accept:'application/json','Api-Key':apiKey},signal:AbortSignal.timeout(12000)});
   if(response.status===429)return {kind:'rate_limited',status:429,data:null};
   const raw=await response.text().catch(()=>''),data=(()=>{if(!raw)return null;try{return JSON.parse(raw)}catch{return raw}})();
   if(response.status===404||providerSaysMissing(data))return {kind:'missing',status:response.status,data:null};

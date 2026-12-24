@@ -125,7 +125,7 @@ async function fetchEasyOrder(env,order,fetcher=fetch){
   ],errors=[];
   for(const profile of profiles){
     try{
-      const response=await fetcher(profile.url,{method:'GET',headers:{Accept:'application/json',...profile.headers}}),payload=await response.json().catch(()=>null);
+      const response=await fetcher(profile.url,{method:'GET',headers:{Accept:'application/json',...profile.headers},signal:AbortSignal.timeout(10000)}),payload=await response.json().catch(()=>null);
       if(response.ok&&payload)return {data:normalizeProviderOrder(payload),warning:null};
       errors.push(`HTTP ${response.status}`);
     }catch(error){errors.push(error?.message||String(error));}

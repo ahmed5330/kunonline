@@ -88,8 +88,8 @@ for (const [label, workflow] of workflows) {
 if (!/wrangler\s+deploy\s+--config\s+wrangler\.production\.toml/.test(deployWorkflow)) {
   throw new Error('Production safety check failed: deployment is not pinned to wrangler.production.toml.');
 }
-if (!/wrangler\s+rollback\s+"\$\{\{ inputs\.version_id \}\}"\s+--config\s+wrangler\.production\.toml/.test(rollbackWorkflow)) {
-  throw new Error('Production rollback safety check failed: rollback is not pinned to a requested version and Production config.');
+if (!(/VERSION_ID:\s*\$\{\{\s*inputs\.version_id\s*\}\}/.test(rollbackWorkflow) && /wrangler\s+rollback\s+"\$VERSION_ID"\s+--config\s+wrangler\.production\.toml/.test(rollbackWorkflow))) {
+  throw new Error('Production rollback safety check failed: rollback is not safely pinned via env VERSION_ID to Production config.');
 }
 
 const syncGuards = [
