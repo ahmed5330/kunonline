@@ -138,7 +138,7 @@ async function signedPost(path,payload,secrets,{fetcher=fetch}={}){
   const bizContent=JSON.stringify(payload),timestamp=String(Date.now());
   let response;
   try{
-    response=await fetcher(`${LIVE_BASE}${path}`,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded',apiAccount:fields.apiAccount,digest:md5Base64(bizContent+fields.privateKey),timestamp},body:new URLSearchParams({bizContent}).toString()});
+    response=await fetcher(`${LIVE_BASE}${path}`,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded',apiAccount:fields.apiAccount,digest:md5Base64(bizContent+fields.privateKey),timestamp},body:new URLSearchParams({bizContent}).toString(),signal:AbortSignal.timeout(15000)});
   }catch(error){
     throw Object.assign(new Error(`تعذر الاتصال بـ J&T: ${clean(error?.message,300)||'network error'}`),{status:502,code:'JT_NETWORK_ERROR',cause:error});
   }

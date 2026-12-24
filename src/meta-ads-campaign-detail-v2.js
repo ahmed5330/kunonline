@@ -73,7 +73,7 @@ function graphUrl(version,path,params={}){const url=new URL(`https://graph.faceb
 async function graphGet(fetcher,url,token){
   const target=url instanceof URL?url:new URL(String(url));
   if(target.protocol!=='https:'||target.hostname!=='graph.facebook.com')throw Object.assign(new Error('Meta pagination returned an unexpected host'),{status:502,code:'META_PAGING_HOST_INVALID'});
-  const response=await fetcher(target.toString(),{headers:{Authorization:`Bearer ${token}`,Accept:'application/json'}}),data=await response.json().catch(()=>({}));
+  const response=await fetcher(target.toString(),{headers:{Authorization:`Bearer ${token}`,Accept:'application/json'},signal:AbortSignal.timeout(15000)}),data=await response.json().catch(()=>({}));
   if(!response.ok||data?.error){
     const message=clean(data?.error?.message)||`Meta API HTTP ${response.status}`,metaCode=Number(data?.error?.code||0);
     if(metaCode===190)throw Object.assign(new Error('Meta Access Token غير صالح أو منتهي.'),{status:401,code:'META_TOKEN_INVALID'});

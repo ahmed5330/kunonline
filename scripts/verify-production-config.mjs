@@ -47,7 +47,7 @@ for(const [label,workflow] of [['Production deploy',deployWorkflow],['Production
   if(!/environment:\s*\n\s*name:\s*production\b/m.test(workflow))throw new Error(`${label} safety check failed: production GitHub Environment is required.`);
 }
 if(!/wrangler\s+deploy\s+--config\s+wrangler\.production\.toml/.test(deployWorkflow))throw new Error('Production safety check failed: deployment is not pinned to wrangler.production.toml.');
-if(!/wrangler\s+rollback\s+"\$\{\{ inputs\.version_id \}\}"\s+--config\s+wrangler\.production\.toml/.test(rollbackWorkflow))throw new Error('Production rollback safety check failed: rollback is not pinned to a requested version and Production config.');
+if(!(/VERSION_ID:\s*\$\{\{\s*inputs\.version_id\s*\}\}/.test(rollbackWorkflow)&&/wrangler\s+rollback\s+"\$VERSION_ID"\s+--config\s+wrangler\.production\.toml/.test(rollbackWorkflow)))throw new Error('Production rollback safety check failed: rollback is not safely pinned via env VERSION_ID to Production config.');
 
 const syncGuards=[
   [productionSync.includes("import {easyOrdersRecoveryStatus} from './easyorders-order-reconciliation.js';"),'Production sync health must read the canonical Easy Orders reconciliation state.'],

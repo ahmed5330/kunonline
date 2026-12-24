@@ -42,6 +42,7 @@ function normalizeRelease(value){
 async function readManifest(bust){
   const response=await fetch(RELEASE_MANIFEST_URL+(bust?`?t=${Date.now()}`:''),{
     redirect:'follow',
+    signal:AbortSignal.timeout(8000),
     headers:{
       'Accept':'application/json, text/plain;q=0.9, */*;q=0.8',
       'Cache-Control':'no-cache',
@@ -118,6 +119,7 @@ async function directApkDownload(release){
   try{
     const upstream=await fetch(release.downloadUrl,{
       redirect:'follow',
+      signal:AbortSignal.timeout(30000),
       headers:{
         'Accept':'application/octet-stream',
         'Accept-Encoding':'identity',

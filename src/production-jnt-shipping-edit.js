@@ -16,12 +16,12 @@ async function validatedAddress(source,fetcher){
     throw error('اختر محافظة ومدينة ومنطقة من دليل J&T واكتب عنوان العميل بالتفصيل',400,'JNT_ADDRESS_REQUIRED');
   if(!Number.isFinite(weight)||weight<=0||weight>1000)throw error('اكتب وزن الشحنة بالكيلو بصورة صحيحة',400,'JNT_WEIGHT_INVALID');
   try{
-    const manifestResponse=await fetcher(`${dataRoot}/index.json?v=2026-09-09`);
+    const manifestResponse=await fetcher(`${dataRoot}/index.json?v=2026-09-09`,{signal:AbortSignal.timeout(10000)});
     if(!manifestResponse.ok)throw Error('J&T manifest unavailable');
     const manifest=await manifestResponse.json();
     const p=(manifest.provinces||[]).find(x=>x.name===province&&String(x.code)===provinceCode);
     if(!p||!/^(p\d{2}\.json)$/.test(p.file))throw error('المحافظة أو الكود غير موجودين بدليل J&T',400,'JNT_PROVINCE_INVALID');
-    const cityResponse=await fetcher(`${dataRoot}/${p.file}?v=2026-09-09`);
+    const cityResponse=await fetcher(`${dataRoot}/${p.file}?v=2026-09-09`,{signal:AbortSignal.timeout(10000)});
     if(!cityResponse.ok)throw Error('J&T cities unavailable');
     const choices=await cityResponse.json();
     const c=(choices.cities||[]).find(x=>x.name===city&&String(x.code)===cityCode&&(!cityKey||x.key===cityKey));

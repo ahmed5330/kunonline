@@ -650,7 +650,8 @@ async function fetchTracking(env, awbs) {
   if (env.TRACKING_PROVIDER === 'trackingmore') {
     const q = awbs.map(n => `${encodeURIComponent(n)}:j-t-express-eg`).join(',');
     const r = await fetch(`https://api.trackingmore.com/v4/trackings/get?tracking_numbers=${q}`, {
-      headers: { 'Tracking-Api-Key': env.TRACKING_API_KEY, 'Content-Type': 'application/json' }
+      headers: { 'Tracking-Api-Key': env.TRACKING_API_KEY, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(12000)
     });
     if (!r.ok) throw new Error('trackingmore ' + r.status);
     const j = await r.json();
@@ -659,7 +660,8 @@ async function fetchTracking(env, awbs) {
   const r = await fetch('https://api.track123.com/gateway/open-api/tk/v2/track/query', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Track123-Api-Secret': env.TRACKING_API_KEY },
-    body: JSON.stringify({ trackNos: awbs })
+    body: JSON.stringify({ trackNos: awbs }),
+    signal: AbortSignal.timeout(12000)
   });
   if (!r.ok) throw new Error('track123 ' + r.status);
   const j = await r.json();

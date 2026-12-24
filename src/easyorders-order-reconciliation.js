@@ -44,7 +44,7 @@ async function patchConfig(env,connection,patch){
 }
 
 async function easyOrdersGet(fetcher,url,apiKey){
-  const response=await fetcher(url,{method:'GET',headers:{Accept:'application/json','Api-Key':apiKey}});
+  const response=await fetcher(url,{method:'GET',headers:{Accept:'application/json','Api-Key':apiKey},signal:AbortSignal.timeout(12000)});
   if(response.status===429)return {kind:'rate_limited',data:null,status:429};
   const raw=await response.text().catch(()=>''),data=(()=>{if(!raw)return null;try{return JSON.parse(raw)}catch{return raw}})();
   // An upstream 5xx/401/403 cannot prove the order is missing even if its
