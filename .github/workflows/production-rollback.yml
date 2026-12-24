@@ -35,5 +35,13 @@ jobs:
       - name: Verify production isolation
         run: npm run check:production-config
       - name: Roll back Worker code only
+        env:
+          VERSION_ID: ${{ inputs.version_id }}
+          ROLLBACK_REASON: ${{ inputs.reason }}
         run: |
-          npx wrangler rollback "${{ inputs.version_id }}" --config wrangler.production.toml --message "GitHub approved rollback: ${{ inputs.reason }}"
+          set -euo pipefail
+          if [[ ! "$VERSION_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Invalid Cloudflare Worker version_id format (expected UUID)."
+            exit 1
+          fi
+          npx wrangler rollback "$VERSION_ID" --config wrangler.production.toml --message "GitHub approved rollback: $ROLLBACK_REASON"

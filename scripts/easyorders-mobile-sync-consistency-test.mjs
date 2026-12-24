@@ -27,7 +27,7 @@ const conn=(id,client,store,external)=>{
 };
 conn('CON-1','CLIENT-1','STORE-1','EO-SHOP-1');
 conn('CON-2','CLIENT-2','STORE-2','EO-SHOP-2');
-const env={SESSION_SECRET:'SYNTHETIC_MOBILE_SYNC_AUTH_ONLY',DB:{
+const env={SESSION_SECRET:'SYNTHETIC_MOBILE_SYNC_AUTH_ONLY',EASYORDERS_WEBHOOK_SECRET:'SYNTHETIC_MOBILE_EO_SECRET',DB:{
   prepare(sql){return {bind(...p){return {
     first:async()=>db.prepare(sql).get(...p)||null,
     all:async()=>({results:db.prepare(sql).all(...p)}),
@@ -38,7 +38,7 @@ async function webhook(connectionId,body){
   const connection=db.prepare('SELECT * FROM store_connections WHERE id=?').get(connectionId);
   const url=await easyOrdersWebhookPath(env,connection);
   return handleEasyOrdersWebhook(new Request('https://fake.invalid'+url,{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    method:'POST',headers:{'Content-Type':'application/json',secret:'SYNTHETIC_MOBILE_EO_SECRET'},body:JSON.stringify(body)
   }),env,{connectionId,routeToken:url.split('/').at(-1)});
 }
 const tokens={'CLIENT-1':'fake-client-1','CLIENT-2':'fake-client-2'};

@@ -1,5 +1,6 @@
 import commerceV12 from './index-commerce-v12.js';
 import {requirePermission} from './access-control.js';
+import {assertClientAccess} from './store-scope.js';
 import {PROVIDERS,publicProvider,providerById} from './provider-registry.js';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});
 async function meFromBase(request,env,ctx){const u=new URL(request.url);u.pathname='/api/me';u.search='';const r=await commerceV12.fetch(new Request(u,{method:'GET',headers:request.headers}),env,ctx);const me=await r.json().catch(()=>({}));if(!r.ok||!me?.role)throw Object.assign(new Error(me?.error||'محتاج تسجّل دخول'),{status:!r.ok?r.status:401});return me;}
@@ -22,5 +23,5 @@ async function readiness(env,clientId){
   }
   return out;
 }
-async function fetchV13(request,env,ctx){const url=new URL(request.url),path=url.pathname,method=request.method.toUpperCase();try{if(path==='/api/integrations/catalog'&&method==='GET')return json(PROVIDERS.map(publicProvider));if(path==='/api/integrations/provider'&&method==='GET'){const p=providerById(url.searchParams.get('id'));return p?json(publicProvider(p)):json({error:'Provider غير موجود'},404);}if(path==='/api/integrations/readiness'&&method==='GET'){const me=await meFromBase(request,env,ctx);requirePermission(me,'integrations','read');const clientId=targetClient(me,url.searchParams.get('clientId')||(me.role==='client'?me.clientId:null));return json(await readiness(env,clientId));}return commerceV12.fetch(request,env,ctx);}catch(e){return json({error:e.message||'حدث خطأ',code:e.code||null},e.status||500);}}
+async function fetchV13(request,env,ctx){const url=new URL(request.url),path=url.pathname,method=request.method.toUpperCase();try{if(path==='/api/integrations/catalog'&&method==='GET')return json(PROVIDERS.map(publicProvider));if(path==='/api/integrations/provider'&&method==='GET'){const p=providerById(url.searchParams.get('id'));return p?json(publicProvider(p)):json({error:'Provider غير موجود'},404);}if(path==='/api/integrations/readiness'&&method==='GET'){const me=await meFromBase(request,env,ctx);requirePermission(me,'integrations','read');const clientId=targetClient(me,url.searchParams.get('clientId')||(me.role==='client'?me.clientId:null));await assertClientAccess(env,me,clientId,{write:false});return json(await readiness(env,clientId));}return commerceV12.fetch(request,env,ctx);}catch(e){return json({error:e.message||'حدث خطأ',code:e.code||null},e.status||500);}}
 export default {fetch:fetchV13,scheduled(controller,env,ctx){return commerceV12.scheduled?.(controller,env,ctx);}};

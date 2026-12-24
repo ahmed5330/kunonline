@@ -85,7 +85,7 @@ async function ingestThroughCanonicalWebhook(env,connection,secrets,order){
   const headers={'Content-Type':'application/json'};
   const webhookSecret=text(secrets.webhook_secret||env.EASYORDERS_WEBHOOK_SECRET);if(webhookSecret)headers.secret=webhookSecret;
   const request=new Request(`https://kun-reconciliation.internal${path}`,{method:'POST',headers,body:JSON.stringify(order)});
-  return handleEasyOrdersWebhook(request,env,{connectionId:connection.id,routeToken});
+  return handleEasyOrdersWebhook(request,env,{connectionId:connection.id,routeToken,trustedInternalRecovery:true});
 }
 
 async function bootstrapFromLastWebhook(env,connection,{apiKey,fetcher,lookback}){

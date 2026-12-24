@@ -1,4 +1,4 @@
-import {resolveTenant} from './access-control.js';
+import {requirePermission,resolveTenant} from './access-control.js';
 import {resolveStoreScope} from './store-scope.js';
 
 const respond=(payload,status=200)=>new Response(JSON.stringify(payload),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
@@ -44,6 +44,7 @@ export async function handleProductionJntShippingEdit({request,env,ctx,delegate,
     const identity=await delegate.fetch(new Request(identityUrl,{method:'GET',headers:request.headers}),env,ctx);
     const me=await identity.json().catch(()=>({}));
     if(!identity.ok||!me?.role)throw error('سجّل الدخول أولًا',401,'AUTH_REQUIRED');
+    requirePermission(me,'orders','update');
     const body=await request.clone().json().catch(()=>({}));
     const clientId=resolveTenant(me,body.clientId||url.searchParams.get('clientId')||me.clientId||null);
     const storeId=clean(body.storeId||url.searchParams.get('storeId'),180);
