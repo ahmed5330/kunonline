@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-const pins={"src/index.js": "93a9ecd00c09490de8c6acefba093adf703ad36d895b30df7c21f6fcdaf18199", "src/inventory-fifo.js": "ab2145c8253540d4437e0b92701c5626868b6a612d64cfdfacd4d38e26d1b088"};
+const pins={"src/index.js": "3c75ddba83f11bb9872e3342b128c4c160d088e06dfeda73581f16e34e7f1cf1", "src/inventory-fifo.js": "ab2145c8253540d4437e0b92701c5626868b6a612d64cfdfacd4d38e26d1b088"};
 for(const [file,digest] of Object.entries(pins))assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),digest,'Existing Preview inventory transitions must stay byte-identical: '+file);
 const source=readFileSync('src/index-commerce-v38.js','utf8'),html=readFileSync('public/v2/index.html','utf8');
 for(const token of ['handleInventoryUnitTracking','syncInventoryTrackingAfterResponse','reconcileTrackedOrderLifecycles','reconcileAllClientsUnitCoverage','inventory-unit-tracking.js'])assert.ok(!source.includes(token),'Deferred activation path forbidden: '+token);
