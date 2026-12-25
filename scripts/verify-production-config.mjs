@@ -20,9 +20,9 @@ const requiredConfig=[
   ['Production D1 name',/^database_name\s*=\s*"kunonline"\s*$/m],
   ['Production D1 ID',/^database_id\s*=\s*"c426601d-182f-486e-a5c1-bb1bca0ecb0b"\s*$/m],
   ['Easy Orders five-minute recovery Cron',/^crons\s*=\s*\[[^\]]*"\*\/5 \* \* \* \*"[^\]]*\]\s*$/m],
-  ['Two-hour deep sync Cron',/^crons\s*=\s*\[[^\]]*"0 \*\/2 \* \* \*"[^\]]*\]\s*$/m],
 ];
 for(const [label,pattern] of requiredConfig)if(!pattern.test(config))throw new Error(`Production safety check failed: ${label} is missing or unexpected.`);
+if(!productionSync.includes("'0 */2 * * *'"))throw new Error('Production safety check failed: two-hour deep sync dispatch is missing from index-production-sync.js.');
 if(/migrations_dir\s*=/.test(config))throw new Error('Production safety check failed: migrations_dir must not exist in Production config.');
 
 const compositionGuards=[

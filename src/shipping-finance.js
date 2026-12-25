@@ -59,14 +59,16 @@ export function resolveOrderShippingFinance(row,settings={}){
     else mode='customer_full';
   }else if(settings?.configured&&validMode(settings.mode))mode=settings.mode;
   else mode=customer>0?'customer_full':'customer_free';
+  const isSheetOrPlatformCustomerFee=!historyCarrier&&(/easy\s*orders|شيت/i.test(source));
   if(state==='returned'){
     // RTO: customer refused/returned the parcel, so customer paid 0 shipping and business bears carrier/RTO shipping cost.
+    // Never fabricate a carrier invoice from an unverified Easy Orders / CSV customer shipping fee column when no carrier bill or policy is configured.
     customer=0;
-    const rtoCost=carrier!==null?carrier:(legacy>0?legacy:(business!==null&&business>0?business:(estimatedTotal||N(settings?.businessShippingAmount)||N(settings?.customerShippingAmount))));
+    const rtoCost=carrier!==null?carrier:(business!==null&&business>0?business:(settings?.configured?(estimatedTotal||N(settings?.businessShippingAmount)||N(settings?.customerShippingAmount)):(!isSheetOrPlatformCustomerFee&&legacy>0?legacy:0)));
     business=Math.max(0,R(rtoCost));
   }else if(state==='cancelled'){
     customer=0;
-    const cancelShip=carrier!==null&&carrier>0?carrier:(legacy>0?legacy:(business!==null&&business>0?business:0));
+    const cancelShip=carrier!==null&&carrier>0?carrier:(business!==null&&business>0?business:(!isSheetOrPlatformCustomerFee&&legacy>0?legacy:0));
     business=Math.max(0,R(cancelShip));
   }else if(business===null){
     if(mode==='customer_full')business=0;
