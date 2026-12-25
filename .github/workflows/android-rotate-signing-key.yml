@@ -1,0 +1,148 @@
+name: Android signing key rotation (one-time)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump_version:
+        description: 'Bump versionCode/versionName to trigger immediate signed APK release after rotation'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kunonline-android-signing-rotation
+  cancel-in-progress: false
+
+jobs:
+  rotate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+    env:
+      LEGACY_SOURCE: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      NEW_SOURCE: ${{ secrets.ANDROID_SIGNING_MASTER }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Re-encrypt transport key under dedicated ANDROID_SIGNING_MASTER
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${NEW_SOURCE:-}" ]; then
+            echo "::error::ANDROID_SIGNING_MASTER secret must be configured in GitHub Secrets (production environment or repository) before running key rotation."
+            exit 1
+          fi
+          if [ "${#NEW_SOURCE}" -lt 24 ]; then
+            echo "::error::ANDROID_SIGNING_MASTER must be at least 24 characters long."
+            exit 1
+          fi
+          if [ -z "${LEGACY_SOURCE:-}" ]; then
+            echo "::error::Legacy decryption source unavailable."
+            exit 1
+          fi
+          if [ "$NEW_SOURCE" = "$LEGACY_SOURCE" ]; then
+            echo "::error::ANDROID_SIGNING_MASTER must be distinct from CLOUDFLARE_API_TOKEN."
+            exit 1
+          fi
+
+          OLD_MASTER="$(printf '%s|kun-online-android-signing-v1' "$LEGACY_SOURCE" | sha256sum | awk '{print $1}')"
+          NEW_MASTER="$(printf '%s|kun-online-android-signing-v1' "$NEW_SOURCE" | sha256sum | awk '{print $1}')"
+          export OLD_MASTER NEW_MASTER
+
+          # 1. Decrypt with legacy passphrase (or verify if already rotated to NEW_MASTER)
+          if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in android/signing/transport-private.pem.enc \
+            -out /tmp/kun-transport-private.pem \
+            -pass env:OLD_MASTER 2>/dev/null; then
+            echo "Decrypted legacy transport key; re-encrypting under ANDROID_SIGNING_MASTER..."
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in android/signing/transport-private.pem.enc \
+              -out /tmp/kun-transport-private.pem \
+              -pass env:NEW_MASTER
+            echo "Transport key already encrypted under ANDROID_SIGNING_MASTER; refreshing ciphertext..."
+          fi
+          chmod 600 /tmp/kun-transport-private.pem
+          openssl pkey -in /tmp/kun-transport-private.pem -check -noout >/dev/null
+
+          # 2. Re-encrypt strictly with NEW_MASTER
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in /tmp/kun-transport-private.pem \
+            -out /tmp/kun-transport-private.pem.enc.new \
+            -pass env:NEW_MASTER
+
+          # 3. Verify round-trip decrypt + full signing bundle recovery using ONLY NEW_MASTER
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in /tmp/kun-transport-private.pem.enc.new \
+            -out /tmp/kun-transport-verify.pem \
+            -pass env:NEW_MASTER
+          chmod 600 /tmp/kun-transport-verify.pem
+          cmp -s /tmp/kun-transport-private.pem /tmp/kun-transport-verify.pem
+
+          base64 -d android/signing/signing-bundle-key.enc.b64 > /tmp/kun-bundle-key.enc
+          openssl pkeyutl -decrypt \
+            -inkey /tmp/kun-transport-verify.pem \
+            -in /tmp/kun-bundle-key.enc \
+            -out /tmp/kun-bundle-pass.txt \
+            -pkeyopt rsa_padding_mode:oaep \
+            -pkeyopt rsa_oaep_md:sha256
+          base64 -d android/signing/signing-bundle.enc.b64 > /tmp/kun-signing-bundle.enc
+          BUNDLE_PASS="$(cat /tmp/kun-bundle-pass.txt)"
+          export BUNDLE_PASS
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in /tmp/kun-signing-bundle.enc \
+            -out /tmp/kun-signing-bundle.tar.gz \
+            -pass env:BUNDLE_PASS
+          mkdir -p /tmp/kun-signing-verify
+          tar -xzf /tmp/kun-signing-bundle.tar.gz -C /tmp/kun-signing-verify
+          test -s /tmp/kun-signing-verify/kunonline-release.p12
+          test -s /tmp/kun-signing-verify/signing.properties
+
+          mv /tmp/kun-transport-private.pem.enc.new android/signing/transport-private.pem.enc
+          echo "Verified full signing bundle recovery using ANDROID_SIGNING_MASTER only."
+
+      - name: Optionally bump Android release version
+        if: ${{ inputs.bump_version == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const file = "android/app/build.gradle.kts";
+            let src = fs.readFileSync(file, "utf8");
+            const codeMatch = src.match(/versionCode\s*=\s*(\d+)/);
+            const nameMatch = src.match(/versionName\s*=\s*"(\d+)\.(\d+)\.(\d+)"/);
+            if (!codeMatch || !nameMatch) throw new Error("Could not parse Android versionCode/versionName");
+            const nextCode = Number(codeMatch[1]) + 1;
+            const nextName = `${nameMatch[1]}.${nameMatch[2]}.${Number(nameMatch[3]) + 1}`;
+            src = src.replace(/versionCode\s*=\s*\d+/, `versionCode = ${nextCode}`);
+            src = src.replace(/versionName\s*=\s*"\d+\.\d+\.\d+"/, `versionName = "${nextName}"`);
+            fs.writeFileSync(file, src, "utf8");
+            console.log(`Bumped Android release version to v${nextName} (code ${nextCode})`);
+          '
+
+      - name: Commit and push rotated transport key
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/signing/transport-private.pem.enc android/app/build.gradle.kts
+          git commit -m "security(android): rotate signing transport key to dedicated ANDROID_SIGNING_MASTER"
+          git push origin HEAD:main
+
+      - name: Wipe temporary signing files
+        if: always()
+        shell: bash
+        run: |
+          rm -rf /tmp/kun-transport-private.pem /tmp/kun-transport-verify.pem /tmp/kun-transport-private.pem.enc.new /tmp/kun-bundle-key.enc /tmp/kun-bundle-pass.txt /tmp/kun-signing-bundle.enc /tmp/kun-signing-bundle.tar.gz /tmp/kun-signing-verify
