@@ -14,9 +14,28 @@ const sourceId='31cd5cdf-fc01-42d7-ba1e-571f3dd58495';
 const liveIds=new Set([sourceId,'c426601d-182f-486e-a5c1-bb1bca0ecb0b']);
 const sha=s=>createHash('sha256').update(s).digest('hex');
 export function validateNewQaDatabase(database,name){
-  if(database.name!==name||!/^kunonline-isolated-qa-\d+$/.test(name)||
+  if(database.name!==name||!/^kunonline-isolated-qa-\d+(?:-\d+)?$/.test(name)||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(database.uuid||'')||liveIds.has(database.uuid))
     throw new Error('QA_DATABASE_IDENTITY_UNSAFE');
+}
+export function isDisposableIsolatedQaDatabase(database){
+  const name=String(database?.name||''),uuid=String(database?.uuid||'');
+  return /^kunonline-isolated-qa-\d+(?:-\d+)?$/.test(name)&&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uuid)&&
+    !liveIds.has(uuid)&&name!=='kunonline'&&name!=='kunonline-preview';
+}
+async function cleanupStaleIsolatedQa(api,keepName=''){
+  const list=await api('GET','d1/database').catch(()=>[]);
+  const stale=(Array.isArray(list)?list:[]).filter(db=>isDisposableIsolatedQaDatabase(db)&&db.name!==keepName);
+  let deletedD1=0;
+  for(const db of stale){
+    const syncName=db.name.replace(/^kunonline-isolated-qa-/,'kunonline-isolated-qa-sync-');
+    await api('DELETE',`workers/scripts/${syncName}`).catch(()=>null);
+    await api('DELETE',`workers/scripts/${db.name}`).catch(()=>null);
+    const removed=await api('DELETE',`d1/database/${db.uuid}`).then(()=>true).catch(()=>false);
+    if(removed)deletedD1++;
+  }
+  return {scanned:Array.isArray(list)?list.length:0,staleFound:stale.length,deletedD1};
 }
 
 async function main(){
@@ -36,6 +55,12 @@ async function main(){
   const settings=await api('GET','workers/scripts/kunonline-preview/settings');
   if(!(settings.bindings||[]).some(x=>x.type==='d1'&&x.name==='DB'&&x.id===sourceId))throw new Error('QA_SOURCE_SCHEMA_BINDING_CHANGED');
   const identity=isolatedQaIdentity(runId,process.env.GITHUB_RUN_ATTEMPT),name=identity.app;
+  if(process.argv.includes('--cleanup')){
+    const cleaned=await cleanupStaleIsolatedQa(api);
+    console.log(JSON.stringify({kind:'ISOLATED_SYNTHETIC_QA_CLEANED',cleaned,liveWorkersUntouched:true}));
+    return;
+  }
+  await cleanupStaleIsolatedQa(api);
   const database=await api('POST','d1/database',{name});
   validateNewQaDatabase(database,name);
   const temporary=await mkdtemp(join(tmpdir(),'kun-schema-only-'));

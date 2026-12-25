@@ -433,3 +433,7 @@ jobs:
       - name: Remove read-only QA audit caller even after cancellation
         if: always() && steps.qa_provision.outcome == 'success'
         run: node scripts/verify-isolated-qa-gap-audit-rpc.mjs --cleanup
+
+      - name: Remove temporary isolated QA Worker and D1 database after run
+        if: always() && steps.qa_provision.outcome == 'success'
+        run: node scripts/provision-isolated-preview-qa.mjs --cleanup
