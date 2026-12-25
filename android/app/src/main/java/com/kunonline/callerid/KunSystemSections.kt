@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -388,6 +389,7 @@ private fun NativePrintingScreen(onBack: () -> Unit) {
     }
 
     fun scanOrderForPacking() {
+        if (scanBusy) return
         scanner.startScan()
             .addOnSuccessListener { barcode ->
                 val raw = barcode.rawValue.orEmpty()
@@ -403,10 +405,12 @@ private fun NativePrintingScreen(onBack: () -> Unit) {
                     } else scanMessage = result.message
                 }
             }
+            .addOnCanceledListener { scanBusy = false }
             .addOnFailureListener { scanMessage = it.message ?: "تعذر قراءة كود الطلب" }
     }
 
     fun scanAwbForDispatch(expectedOrderId: String? = null) {
+        if (scanBusy) return
         scanner.startScan()
             .addOnSuccessListener { barcode ->
                 val raw = barcode.rawValue.orEmpty()
@@ -425,6 +429,7 @@ private fun NativePrintingScreen(onBack: () -> Unit) {
                     } else scanMessage = result.message
                 }
             }
+            .addOnCanceledListener { scanBusy = false }
             .addOnFailureListener { scanMessage = it.message ?: "تعذر قراءة باركود البوليصة" }
     }
 
@@ -448,6 +453,7 @@ private fun NativePrintingScreen(onBack: () -> Unit) {
                     } else scanMessage = result.message
                 }
             }
+            .addOnCanceledListener { scanBusy = false }
             .addOnFailureListener { scanMessage = it.message ?: "تعذر قراءة باركود القطعة" }
     }
 
@@ -798,9 +804,11 @@ private fun ReturnDispositionDialog(
 @Composable
 private fun NativeFinanceScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
+    var resolvingCodId by remember { mutableStateOf("") }
     var data by remember { mutableStateOf<Map<String, NativeSectionResult>>(emptyMap()) }
 
     fun load() { refresh++ }
@@ -808,7 +816,10 @@ private fun NativeFinanceScreen(onBack: () -> Unit) {
         loading = true
         val result = withContext(Dispatchers.IO) { NativeSectionsApi.finance(context) }
         data = result
-        error = result.values.firstOrNull { !it.ok }?.message.orEmpty()
+        // COD reconciliation is optional on older servers and must not block Finance screen.
+        error = listOf("dashboard", "overview", "collected", "entries")
+            .mapNotNull { result[it] }
+            .firstOrNull { !it.ok }?.message.orEmpty()
         loading = false
     }
 
@@ -835,6 +846,17 @@ private fun NativeFinanceScreen(onBack: () -> Unit) {
                 val manualIncome = firstNumber(overview, "manualIncome") ?: nestedNumber(overview, "profit", "otherIncome")
                 val manualExpenses = firstNumber(overview, "manualExpenses") ?: nestedNumber(overview, "costs", "general")
 
+                val codBatches = remember(data) {
+                    val codRes = data["cod"]
+                    codRes?.array?.objects()
+                        ?: codRes?.obj?.optJSONArray("reconciliations")?.objects()
+                        ?: codRes?.obj?.optJSONArray("items")?.objects()
+                        ?: emptyList()
+                }
+                val openCodBatches = remember(codBatches) {
+                    codBatches.filter { it.str("status").lowercase() !in setOf("resolved", "settled", "matched") }
+                }
+
                 LazyColumn(
                     Modifier.fillMaxSize().padding(padding),
                     contentPadding = PaddingValues(14.dp),
@@ -856,9 +878,55 @@ private fun NativeFinanceScreen(onBack: () -> Unit) {
                             "مصروفات يدوية" to money(manualExpenses, currency)
                         ))
                     }
+                    if (openCodBatches.isNotEmpty()) {
+                        item { Text("تسويات COD قيد المراجعة (${openCodBatches.size})", style = MaterialTheme.typography.titleMedium) }
+                        itemsIndexed(openCodBatches.take(15), key = { idx, item -> "cod:${item.str("id")}:$idx" }) { _, batch ->
+                            val batchId = batch.str("id")
+                            val expected = firstNumber(batch, "expected_net_amount", "expectedNetAmount", "expected_amount", "expectedAmount")
+                            val actual = firstNumber(batch, "actual_amount", "actualAmount", "received_amount")
+                            val diff = firstNumber(batch, "difference", "variance")
+                            val busyThis = resolvingCodId == batchId
+                            KunSectionCard {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            batch.str("carrier", "provider").ifBlank { "تسوية COD" } +
+                                                batch.str("reference").takeIf { it.isNotBlank() }?.let { " · #$it" }.orEmpty(),
+                                            fontWeight = FontWeight.Bold,
+                                            color = KunColors.Ink
+                                        )
+                                        Text(
+                                            "صافي متوقع: ${money(expected, currency)} • مستلم: ${money(actual, currency)} • فرق: ${money(diff, currency)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = KunColors.Ink2
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        enabled = resolvingCodId.isBlank() && batchId.isNotBlank(),
+                                        onClick = {
+                                            if (resolvingCodId.isNotBlank() || batchId.isBlank()) return@FilledTonalButton
+                                            resolvingCodId = batchId
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    NativeSectionsApi.resolveCodReconciliation(context, batchId)
+                                                }
+                                                resolvingCodId = ""
+                                                Toast.makeText(
+                                                    context,
+                                                    if (res.ok) "تم تأكيد تسوية COD بنجاح" else res.message,
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                                if (res.ok) load()
+                                            }
+                                        }
+                                    ) { Text(if (busyThis) "جاري..." else "تأكيد التسوية") }
+                                }
+                            }
+                        }
+                    }
                     item { Text("آخر الحركات", style = MaterialTheme.typography.titleMedium) }
                     if (entries.isEmpty()) item { KunSectionCard { Text("لا توجد حركات محاسبية حديثة.", color = KunColors.Ink2) } }
-                    items(entries.take(60), key = { it.str("id").ifBlank { it.toString() } }) { entry ->
+                    itemsIndexed(entries.take(60), key = { idx, it -> "${it.str("id")}:$idx" }) { _, entry ->
                         NativeSimpleRow(
                             title = entry.str("category", "type").ifBlank { "حركة مالية" },
                             subtitle = listOf(entry.str("date", "created_at"), entry.str("note")).filter { it.isNotBlank() }.joinToString(" · "),
@@ -1149,17 +1217,25 @@ private fun NativeInventoryScreen(onBack: () -> Unit) {
     LaunchedEffect(refresh) {
         loading = true
         data = withContext(Dispatchers.IO) { NativeSectionsApi.inventory(context) }
-        error = data["state"]?.takeIf { !it.ok }?.message.orEmpty()
+        val primary = data["products"] ?: data["state"]
+        error = primary?.takeIf { !it.ok }?.message.orEmpty()
         loading = false
     }
 
-    val products = data["state"]?.obj?.optJSONArray("products")?.objects().orEmpty()
-    val suppliers = data["suppliers"].rows()
-    val tracking = data["tracking"]?.obj ?: JSONObject()
-    val trackingCounts = tracking.optJSONArray("counts")?.objects().orEmpty()
-        .associate { it.str("status") to ((firstNumber(it, "n") ?: 0.0).toInt()) }
-    val codedTotal = trackingCounts.values.sum()
-    val codedAvailable = (trackingCounts["in_stock"] ?: 0) + (trackingCounts["returned_in_stock"] ?: 0)
+    val products = remember(data) {
+        data["products"]?.obj?.optJSONArray("products")?.objects()
+            ?: data["products"]?.array?.objects()
+            ?: data["state"]?.obj?.optJSONArray("products")?.objects()
+            ?: emptyList()
+    }
+    val suppliers = remember(data) { data["suppliers"].rows() }
+    val trackingCounts = remember(data) {
+        val tracking = data["tracking"]?.obj ?: JSONObject()
+        tracking.optJSONArray("counts")?.objects().orEmpty()
+            .associate { it.str("status") to ((firstNumber(it, "n") ?: 0.0).toInt()) }
+    }
+    val codedTotal = remember(trackingCounts) { trackingCounts.values.sum() }
+    val codedAvailable = remember(trackingCounts) { (trackingCounts["in_stock"] ?: 0) + (trackingCounts["returned_in_stock"] ?: 0) }
 
     if (showAdjust) {
         InventoryAdjustDialog(products, suppliers, onDismiss = { showAdjust = false }, onSaved = {
@@ -1271,7 +1347,7 @@ private fun NativeInventoryScreen(onBack: () -> Unit) {
                         }
                     }
                     item { Text("المنتجات", style = MaterialTheme.typography.titleMedium) }
-                    items(products, key = { it.str("id").ifBlank { it.toString() } }) { product ->
+                    itemsIndexed(products, key = { idx, it -> "prod:${it.str("id")}:$idx" }) { _, product ->
                         NativeSimpleRow(
                             title = product.str("name").ifBlank { product.str("sku") },
                             subtitle = listOf(product.str("sku"), product.str("category")).filter { it.isNotBlank() }.joinToString(" · "),
@@ -1279,7 +1355,7 @@ private fun NativeInventoryScreen(onBack: () -> Unit) {
                         )
                     }
                     item { Text("آخر حركات المخزون", style = MaterialTheme.typography.titleMedium) }
-                    items(log.take(80), key = { it.str("id").ifBlank { it.toString() } }) { row ->
+                    itemsIndexed(log.take(80), key = { idx, it -> "stk:${it.str("id")}:$idx" }) { _, row ->
                         NativeSimpleRow(
                             title = row.str("product_name").ifBlank { "حركة مخزون" },
                             subtitle = listOf(row.str("stock_date", "created_at"), row.str("supplier_name"), row.str("note")).filter { it.isNotBlank() }.joinToString(" · "),
@@ -1493,13 +1569,15 @@ private fun NativeCampaignsScreen(onBack: () -> Unit) {
             loading -> NativeBusy(padding)
             error.isNotBlank() -> NativeError(padding, error, ::load)
             else -> {
-                val campaigns = root.optJSONObject("campaigns")?.optJSONArray("rows")?.objects()
-                    ?: root.optJSONArray("campaigns")?.objects().orEmpty()
-                val active = campaigns.filter { it.str("status").equals("active", true) }
-                val spend = active.sumOf { firstNumber(it, "spend") ?: 0.0 }
-                val purchases = active.sumOf { firstNumber(it, "platformPurchases", "purchases") ?: 0.0 }
-                val realOrders = active.sumOf { firstNumber(it, "realOrders") ?: 0.0 }
-                val purchaseValue = active.sumOf { firstNumber(it, "platformPurchaseValue", "purchaseValue") ?: 0.0 }
+                val campaigns = remember(root) {
+                    root.optJSONObject("campaigns")?.optJSONArray("rows")?.objects()
+                        ?: root.optJSONArray("campaigns")?.objects().orEmpty()
+                }
+                val active = remember(campaigns) { campaigns.filter { it.str("status").equals("active", true) } }
+                val spend = remember(active) { active.sumOf { firstNumber(it, "spend") ?: 0.0 } }
+                val purchases = remember(active) { active.sumOf { firstNumber(it, "platformPurchases", "purchases") ?: 0.0 } }
+                val realOrders = remember(active) { active.sumOf { firstNumber(it, "realOrders") ?: 0.0 } }
+                val purchaseValue = remember(active) { active.sumOf { firstNumber(it, "platformPurchaseValue", "purchaseValue") ?: 0.0 } }
                 val roas = if (spend > 0) purchaseValue / spend else null
                 LazyColumn(
                     Modifier.fillMaxSize().padding(padding),

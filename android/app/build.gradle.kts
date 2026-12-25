@@ -28,8 +28,12 @@ android {
         // FGS onTimeout/startForeground safety, private-storage off-UI-thread APK verification,
         // manual-jnt order creation, mandatory return reason + terminal locks, LazyColumn dedupe,
         // Accounting IO scope fix, Finance confirmed-only/collectedGross separation & Cairo dates).
-        versionCode = 167
-        versionName = "2.9.36"
+        // v2.9.37: Parallel Finance & Inventory APIs (/api/catalog/products instead of full state),
+        // native COD Reconciliation resolve UI, smooth qty/price decimal editing, synchronized
+        // snapshot cache, zero composition-time I/O in V25Home, safe indexed LazyColumn keys,
+        // scanner cancel/double-scan guards & deduped team chat bootstrap.
+        versionCode = 168
+        versionName = "2.9.37"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

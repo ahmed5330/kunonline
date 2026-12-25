@@ -731,24 +731,33 @@ private fun V25Home(
         }
         active
     }
-    val contacting = orders.count { it.state == "contacting" || it.id in contactClaimIds }
-    val pending = orders.count { it.state in setOf("pending", "new") && it.id !in contactClaimIds }
-    val confirmed = orders.count { it.state == "confirmed" }
-    val noAnswer = orders.count { it.state == "no_answer" }
-    val cancelled = orders.count { it.state == "cancelled" }
-    val total = orders.sumOf { it.total }
-    val countBase = orders.size.coerceAtLeast(1)
-    val other = (orders.size - pending - contacting - confirmed - noAnswer - cancelled).coerceAtLeast(0)
-    val statusRows = listOf(
-        V25StatusStat("في انتظار التأكيد", pending, Icons.Outlined.Schedule, KunColors.Gold),
-        V25StatusStat("جاري التأكيد", contacting, Icons.Outlined.PhoneInTalk, KunColors.Chrome),
-        V25StatusStat("تم التأكيد", confirmed, Icons.Outlined.CheckCircle, KunColors.Pine),
-        V25StatusStat("العميل لا يرد", noAnswer, Icons.Outlined.PhoneMissed, KunColors.Gold),
-        V25StatusStat("العميل لغى", cancelled, Icons.Outlined.Cancel, KunColors.Brick),
-        V25StatusStat("باقي الحالات", other, Icons.Outlined.LocalShipping, KunColors.Ink2)
-    )
-    val rawOrderCount = snapshot.raw.optJSONArray("orders")?.length() ?: 0
-    val activeLocal = CallActivityStore.active(LocalContext.current).size
+    val homeContext = LocalContext.current
+    val statusRows = remember(orders, contactClaimIds) {
+        val contacting = orders.count { it.state == "contacting" || it.id in contactClaimIds }
+        val pending = orders.count { it.state in setOf("pending", "new") && it.id !in contactClaimIds }
+        val confirmed = orders.count { it.state == "confirmed" }
+        val noAnswer = orders.count { it.state == "no_answer" }
+        val cancelled = orders.count { it.state == "cancelled" }
+        val other = (orders.size - pending - contacting - confirmed - noAnswer - cancelled).coerceAtLeast(0)
+        listOf(
+            V25StatusStat("في انتظار التأكيد", pending, Icons.Outlined.Schedule, KunColors.Gold),
+            V25StatusStat("جاري التأكيد", contacting, Icons.Outlined.PhoneInTalk, KunColors.Chrome),
+            V25StatusStat("تم التأكيد", confirmed, Icons.Outlined.CheckCircle, KunColors.Pine),
+            V25StatusStat("العميل لا يرد", noAnswer, Icons.Outlined.PhoneMissed, KunColors.Gold),
+            V25StatusStat("العميل لغى", cancelled, Icons.Outlined.Cancel, KunColors.Brick),
+            V25StatusStat("باقي الحالات", other, Icons.Outlined.LocalShipping, KunColors.Ink2)
+        )
+    }
+    val rawOrderCount = remember(snapshot.raw) { snapshot.raw.optJSONArray("orders")?.length() ?: 0 }
+    var activeLocal by remember { mutableIntStateOf(0) }
+    var callerCacheCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lastSyncAt, currentStore) {
+        val (activeCalls, cachedCount) = withContext(Dispatchers.IO) {
+            CallActivityStore.active(homeContext).size to CustomerCache.count(homeContext)
+        }
+        activeLocal = activeCalls
+        callerCacheCount = cachedCount
+    }
     // Store switching moved out of the scrolling home feed into one dialog row.
     var storePickerOpen by remember { mutableStateOf(false) }
     if (storePickerOpen) {
@@ -1097,7 +1106,7 @@ private fun V25Home(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                V25SummaryTile("Caller ID", CustomerCache.count(LocalContext.current).toString(),
+                V25SummaryTile("Caller ID", callerCacheCount.toString(),
                     Icons.Outlined.ContactPhone, KunColors.Chrome, Modifier.weight(1f))
                 V25SummaryTile("جاري التواصل", activeLocal.toString(),
                     Icons.Outlined.SupportAgent, KunColors.Gold, Modifier.weight(1f))

@@ -552,10 +552,9 @@ fun MobileCollaborationDialog(onDismiss: () -> Unit, onHome: () -> Unit = onDism
                                                         error = result.error
                                                     } else {
                                                         val conversationId = result.value
-                                                        val refreshed = refreshBootstrap() ?: active
+                                                        refreshBootstrap()
                                                         showMembers = false
                                                         selectedId = conversationId
-                                                        refreshMessages(conversationId, refreshed)
                                                     }
                                                 }
                                             },

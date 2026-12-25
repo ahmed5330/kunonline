@@ -1533,17 +1533,39 @@ private fun V23EditItemCard(
             if (item.variantLabel.isNotBlank() || item.productId.isBlank()) {
                 V23TextField(item.variantLabel, { onChange(item.copy(variantLabel = it)) }, "اللون / المقاس / الاختيار")
             }
+            var qtyText by remember(item.productId, item.variantId) { mutableStateOf(item.qty.toString()) }
+            var priceText by remember(item.productId, item.variantId, item.unitPrice) {
+                mutableStateOf(if (item.unitPrice % 1.0 == 0.0) item.unitPrice.toLong().toString() else item.unitPrice.toString())
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = item.qty.toString(),
-                    onValueChange = { onChange(item.copy(qty = it.toIntOrNull()?.coerceAtLeast(1) ?: 1)) },
+                    value = qtyText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }
+                        qtyText = digits
+                        digits.toIntOrNull()?.takeIf { it >= 1 }?.let { parsed ->
+                            if (parsed != item.qty) onChange(item.copy(qty = parsed))
+                        }
+                    },
                     label = { Text("الكمية") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f), singleLine = true
                 )
                 OutlinedTextField(
-                    value = item.unitPrice.toString(),
-                    onValueChange = { onChange(item.copy(unitPrice = it.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0)) },
+                    value = priceText,
+                    onValueChange = { raw ->
+                        val clean = buildString {
+                            var dot = false
+                            for (ch in raw) {
+                                if (ch.isDigit()) append(ch)
+                                else if (ch == '.' && !dot) { append(ch); dot = true }
+                            }
+                        }
+                        priceText = clean
+                        clean.toDoubleOrNull()?.takeIf { it >= 0.0 }?.let { parsed ->
+                            if (parsed != item.unitPrice) onChange(item.copy(unitPrice = parsed))
+                        }
+                    },
                     label = { Text("سعر الوحدة") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f), singleLine = true

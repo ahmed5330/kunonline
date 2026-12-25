@@ -69,17 +69,34 @@ object NativeSectionsApi {
         return post(context, "/api/jt/shipments/${enc(orderId)}/print$query", body)
     }
 
-    fun finance(context: Context, fromDate: String = "", toDate: String = ""): Map<String, NativeSectionResult> {
+    suspend fun finance(context: Context, fromDate: String = "", toDate: String = ""): Map<String, NativeSectionResult> = coroutineScope {
+        val selected = scope(context)
         val today = LocalDate.now(ZoneId.of("Africa/Cairo"))
         val resolvedFrom = fromDate.ifBlank { today.withDayOfMonth(1).toString() }
         val resolvedTo = toDate.ifBlank { today.toString() }
         val dates = "from=${enc(resolvedFrom)}&to=${enc(resolvedTo)}"
-        return linkedMapOf(
-            "dashboard" to get(context, "/api/dashboard?$dates", scoped = true),
-            "overview" to get(context, "/api/accounting/overview?$dates", scoped = true),
-            "entries" to get(context, "/api/accounting/entries?limit=60&$dates", scoped = true),
-            "collected" to get(context, "/api/accounting/collected-profit?$dates", scoped = true)
+        val dashboard = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/dashboard?$dates")) }
+        val overview = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/accounting/overview?$dates")) }
+        val entries = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/accounting/entries?limit=60&$dates")) }
+        val collected = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/accounting/collected-profit?$dates")) }
+        val cod = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/cod-reconciliation")) }
+        linkedMapOf(
+            "dashboard" to dashboard.await(),
+            "overview" to overview.await(),
+            "entries" to entries.await(),
+            "collected" to collected.await(),
+            "cod" to cod.await()
         )
+    }
+
+    fun resolveCodReconciliation(context: Context, id: String, note: String = "تسوية مؤكدة من تطبيق الموبايل"): NativeSectionResult {
+        val selected = scope(context)
+        if (selected.clientId.isBlank()) return NativeSectionResult(false, "اختر حساب العميل أولًا", 400)
+        val body = JSONObject()
+            .put("clientId", selected.clientId)
+            .put("note", note)
+        if (selected.storeId.isNotBlank()) body.put("storeId", selected.storeId)
+        return request(context, "PATCH", scopedPath(selected, "/api/cod-reconciliation/${enc(id)}/resolve"), body)
     }
 
     // Fetch independent accounting resources concurrently, with one verified tenant/store scope.
@@ -125,12 +142,19 @@ object NativeSectionsApi {
         )
     }
 
-    fun inventory(context: Context): Map<String, NativeSectionResult> = linkedMapOf(
-        "state" to get(context, "/api/state", scoped = true),
-        "log" to get(context, "/api/inventory/stock-log?limit=200", scoped = true),
-        "suppliers" to get(context, "/api/suppliers", scoped = true),
-        "tracking" to get(context, "/api/inventory/unit-tracking/summary", scoped = true)
-    )
+    suspend fun inventory(context: Context): Map<String, NativeSectionResult> = coroutineScope {
+        val selected = scope(context)
+        val products = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/catalog/products")) }
+        val log = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/inventory/stock-log?limit=200")) }
+        val suppliers = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/suppliers")) }
+        val tracking = async(Dispatchers.IO) { get(context, scopedPath(selected, "/api/inventory/unit-tracking/summary")) }
+        linkedMapOf(
+            "products" to products.await(),
+            "log" to log.await(),
+            "suppliers" to suppliers.await(),
+            "tracking" to tracking.await()
+        )
+    }
 
     fun lookupInventoryUnit(context: Context, code: String): NativeSectionResult =
         get(context, "/api/inventory/unit-tracking/lookup?code=${enc(code)}", scoped = true)

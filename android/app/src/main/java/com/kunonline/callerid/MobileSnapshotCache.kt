@@ -41,6 +41,7 @@ object MobileSnapshotCache {
         }
     }
 
+    @Synchronized
     fun load(context: Context, session: String, selectedStore: String): JSONObject? {
         if (session.isBlank()) return null
         return runCatching {
@@ -61,6 +62,7 @@ object MobileSnapshotCache {
     }
 
     /** An invalid/corrupt disk write may never break a successful live read. */
+    @Synchronized
     fun save(context: Context, session: String, selectedStore: String, state: JSONObject): Boolean {
         if (session.isBlank() || state.optJSONArray("orders") == null) return false
         return runCatching {
@@ -87,6 +89,7 @@ object MobileSnapshotCache {
         }.getOrDefault(false)
     }
 
+    @Synchronized
     fun clear(context: Context) {
         runCatching {
             Storage(context).use { helper -> helper.writableDatabase.delete(TABLE, null, null) }
