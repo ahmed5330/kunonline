@@ -21,7 +21,7 @@ class SyncJobService : JobService() {
             try {
                 // Skip duplicate order-alert polling if the foreground monitor is already active.
                 if (!OrderAlerts.isEnabled(app)) {
-                    runCatching { OrderNotifications.poll(app) }
+                    runCatching { OrderNotifications.poll(this) }
                 }
                 val result = runCatching { KunApi.syncWithStoredSession(app) }.getOrNull()
                 val shouldRetry = result?.ok == false && KunApi.hasSession(app)

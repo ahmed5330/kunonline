@@ -53,11 +53,7 @@ fun KunNativeAppV26(activity: MainActivity) {
     }
 
     // Avoid redundant alert polling while the dedicated foreground OrderAlertService is already polling every 20s.
-    ForegroundPolling(
-        key = "new-order-alerts",
-        enabled = hasSession && !OrderAlerts.isEnabled(context),
-        intervalMillis = 30_000L
-    ) {
+    ForegroundPolling(key = "new-order-alerts", enabled = hasSession && !OrderAlerts.isEnabled(context), intervalMillis = 30_000L) {
         withContext(Dispatchers.IO) { OrderNotifications.poll(context) }
     }
 

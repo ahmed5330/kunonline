@@ -481,7 +481,7 @@ object CallerOverlay {
                         addAction(Intent.ACTION_SCREEN_OFF)
                         addAction(Intent.ACTION_SCREEN_ON)
                     }
-                    ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                    app.registerReceiver(receiver, filter)
                     privacyReceiver = receiver
                     privacyReceiverContext = app
                 }.onFailure {

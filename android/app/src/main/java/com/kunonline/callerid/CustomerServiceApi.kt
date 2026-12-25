@@ -404,18 +404,19 @@ object KunCustomerServiceApi {
     ): CustomerServiceJsonResult =
         withClient(context, selectedClientId) { cookie, clientId ->
             if (state == "shipped") return@withClient CustomerServiceJsonResult(false, "إرسال الطلب للشحن يتطلب إنشاء بوليصة J&T الرسمية. استخدم زر إرسال إلى J&T.")
-            val trimmedReason = cancelReason.trim()
-            if ((state == "cancelled" || state == "returned") && trimmedReason.length < 2) {
+            if (state == "cancelled" && cancelReason.isBlank()) return@withClient CustomerServiceJsonResult(false, "اكتب سبب إلغاء الطلب أولًا")
+            val reason = cancelReason.trim()
+            if ((state == "cancelled" || state == "returned") && reason.length < 2) {
                 val msg = if (state == "returned") "اكتب سبب المرتجع أولًا (حرفين على الأقل)" else "اكتب سبب إلغاء الطلب أولًا (حرفين على الأقل)"
                 return@withClient CustomerServiceJsonResult(false, msg)
             }
             val payload = JSONObject().put("clientId", clientId).put("state", state)
             if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
             if (state == "cancelled" || state == "returned") {
-                payload.put("reason", trimmedReason)
-                    .put("outcomeReason", trimmedReason)
+                if (state == "cancelled") payload.put("cancelReason", reason)
+                payload.put("reason", reason)
+                    .put("outcomeReason", reason)
                     .put("sourceSection", "customer-service")
-                if (state == "cancelled") payload.put("cancelReason", trimmedReason)
                 if (state == "returned") payload.put("returnType", returnType.ifBlank { "full" })
             }
             if (deferUntil.isNotBlank()) payload.put("deferUntil", deferUntil)

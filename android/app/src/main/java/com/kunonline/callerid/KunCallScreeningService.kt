@@ -6,7 +6,8 @@ import android.telecom.CallScreeningService
 import kotlin.concurrent.thread
 
 class KunCallScreeningService : CallScreeningService() {
-    private fun observed(app: Context, customer: CallerCustomer, number: String, incoming: Boolean) {
+    private fun observed(customer: CallerCustomer, number: String, incoming: Boolean) {
+        val app = applicationContext
         val orderId = customer.orderId
         if (!CallActivityStore.markObserved(app, orderId, number, incoming)) return
         if (!KunApi.hasSession(app)) return
@@ -40,7 +41,7 @@ class KunCallScreeningService : CallScreeningService() {
         if (number.isBlank()) return
         val cached = CustomerCache.lookup(app, number)
         if (cached != null) {
-            observed(app, cached, number, incoming)
+            observed(cached, number, incoming)
             CallerOverlay.show(app, cached, incoming, callToken = callToken)
         }
 
@@ -51,7 +52,7 @@ class KunCallScreeningService : CallScreeningService() {
         thread(name = "kun-call-live-lookup") {
             val fresh = KunApi.lookupCallerLive(app, number)
             if (fresh != null) {
-                observed(app, fresh, number, incoming)
+                observed(fresh, number, incoming)
                 if (fresh != cached) {
                     CallerOverlay.show(app, fresh, incoming, callToken = callToken, onlyIfNotDismissed = true)
                 }

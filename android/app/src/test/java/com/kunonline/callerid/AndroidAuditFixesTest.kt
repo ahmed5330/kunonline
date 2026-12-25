@@ -69,8 +69,8 @@ class AndroidAuditFixesTest {
         assertEquals("2026-12-17", order!!.date)
     }
 
-    @Test fun callerPayloadAllowsBlankStoreIdForAdminScope() {
-        val encoded = CallerPayload.encode(
+    @Test fun callerPayloadRequiresTenantAndStoreScope() {
+        val scoped = CallerPayload.encode(
             CallerCustomer(
                 name = "عميل اختبار",
                 phone = "01012345678",
@@ -84,16 +84,16 @@ class AndroidAuditFixesTest {
                 note = null,
                 previousOrders = 0,
                 clientId = "CLI-ADMIN",
-                storeId = ""
+                storeId = "STR-1"
             )
         )
-        val decoded = CallerPayload.decode(encoded)
+        val decoded = CallerPayload.decode(scoped)
         assertNotNull(decoded)
         assertEquals("CLI-ADMIN", decoded!!.clientId)
-        assertEquals("", decoded.storeId)
+        assertEquals("STR-1", decoded.storeId)
 
-        val missingClient = JSONObject(encoded).put("clientId", "").toString()
-        assertNull(CallerPayload.decode(missingClient))
+        assertNull(CallerPayload.decode(JSONObject(scoped).put("storeId", "").toString()))
+        assertNull(CallerPayload.decode(JSONObject(scoped).put("clientId", "").toString()))
     }
 
     @Test fun mobileSyncSessionOmitsMalformedLeadingAmpersandWhenQueryEmpty() {
