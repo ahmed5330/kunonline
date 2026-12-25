@@ -748,6 +748,7 @@ private fun V25Home(
             V25StatusStat("باقي الحالات", other, Icons.Outlined.LocalShipping, KunColors.Ink2)
         )
     }
+    val countBase = orders.size.coerceAtLeast(1)
     val rawOrderCount = remember(snapshot.raw) { snapshot.raw.optJSONArray("orders")?.length() ?: 0 }
     var activeLocal by remember { mutableIntStateOf(0) }
     var callerCacheCount by remember { mutableIntStateOf(0) }
