@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -14,9 +16,16 @@ object SecureStore {
     private const val KEY_ALIAS = "kun_online_caller_cache_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
+    @Volatile private var cachedKey: SecretKey? = null
+
+    @Synchronized
     private fun secretKey(): SecretKey {
+        cachedKey?.let { return it }
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let {
+            cachedKey = it
+            return it
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -28,7 +37,18 @@ object SecureStore {
                 .setRandomizedEncryptionRequired(true)
                 .build()
         )
-        return generator.generateKey()
+        return generator.generateKey().also { cachedKey = it }
+    }
+
+    private fun isPermanentCorruption(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is AEADBadTagException || current is BadPaddingException || current is IllegalArgumentException) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 
     fun encrypt(value: String): String {
@@ -39,16 +59,22 @@ object SecureStore {
         return "$iv.$encrypted"
     }
 
-    fun decrypt(value: String?): String? {
-        if (value.isNullOrBlank()) return null
+    fun decrypt(value: String?): String? = decryptDetailed(value).first
+
+    private fun decryptDetailed(value: String?): Pair<String?, Boolean> {
+        if (value.isNullOrBlank()) return null to false
         val parts = value.split('.', limit = 2)
-        if (parts.size != 2) return null
-        return runCatching {
+        if (parts.size != 2) return null to true
+        return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
-        }.getOrNull()
+            String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8) to false
+        } catch (error: Throwable) {
+            // Only treat cryptographic tag/format errors as permanent corruption;
+            // transient Keystore/TEE contention must never wipe a valid session.
+            null to isPermanentCorruption(error)
+        }
     }
 
     fun put(context: Context, prefsName: String, key: String, value: String?) {
@@ -69,8 +95,8 @@ object SecureStore {
             null
         }
         if (raw == null) return null
-        val decrypted = decrypt(raw)
-        if (decrypted == null) prefs.edit().remove(key).apply()
+        val (decrypted, corrupted) = decryptDetailed(raw)
+        if (decrypted == null && corrupted) prefs.edit().remove(key).apply()
         return decrypted
     }
 }

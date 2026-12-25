@@ -91,7 +91,7 @@ object OrderNotifications {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
     }
 
     private fun channel(context: Context, clientId: String, storeId: String, storeName: String): String {
@@ -114,7 +114,7 @@ object OrderNotifications {
             putExtra(Settings.EXTRA_CHANNEL_ID, id)
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
     }
 
     fun sendTest(context: Context, store: MobileStoreOption) {
@@ -173,7 +173,9 @@ object OrderNotifications {
         }
         val identifier = key.hashCode().and(0x7fffffff)
         val notification = builder.build()
-        context.getSystemService(NotificationManager::class.java)?.notify(identifier, notification)
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.notify(identifier, notification)
+        }
     }
 
     /** Why a poll failed, so the background monitor can tell the user the real reason. */
@@ -197,6 +199,7 @@ object OrderNotifications {
             val response = runCatching {
                 val connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
+                    instanceFollowRedirects = false
                     connectTimeout = 10_000
                     readTimeout = 15_000
                     setRequestProperty("Cookie", cookie)
@@ -207,7 +210,8 @@ object OrderNotifications {
                     val code = connection.responseCode
                     val body = (if (code in 200..299) connection.inputStream else connection.errorStream)
                         ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    Triple(code, body, JSONObject(body))
+                    val parsed = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                    Triple(code, body, parsed)
                 } finally { connection.disconnect() }
             }.getOrElse {
                 // Android's Doze defers network access for every app that is not exempt, even with
@@ -223,7 +227,11 @@ object OrderNotifications {
             }
             val (code, body, parsed) = response
             val errorCode = parsed.optString("code")
-            if (code == 401 || code == 403) {
+            if (code == 401) {
+                KunApi.onUnauthorized(context, cookie)
+                return PollResult(false, PollOutcome.AUTH, code, parsed.optString("error").ifBlank { errorCode })
+            }
+            if (code == 403) {
                 return PollResult(false, PollOutcome.AUTH, code, parsed.optString("error").ifBlank { errorCode })
             }
             if (code == 400) {

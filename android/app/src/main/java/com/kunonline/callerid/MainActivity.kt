@@ -86,20 +86,24 @@ class MainActivity : ComponentActivity() {
         val roleManager = getSystemService(RoleManager::class.java)
         if (!roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) return
         if (roleManager.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) return
-        startActivityForResult(
-            roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING),
-            REQUEST_CALL_SCREENING
-        )
+        runCatching {
+            startActivityForResult(
+                roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING),
+                REQUEST_CALL_SCREENING
+            )
+        }
     }
 
     fun requestOverlayPermission() {
         if (Settings.canDrawOverlays(this)) return
-        startActivity(
-            Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
             )
-        )
+        }
     }
 
     fun requestContactsPermission() {

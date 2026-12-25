@@ -53,6 +53,7 @@ object KunMobileSummaryApi {
         return try {
             val connection = (URL(BASE_URL + "/api/mobile/summary?" + params).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 8_000
                 readTimeout = 12_000
                 setRequestProperty("Accept", "application/json")
@@ -63,6 +64,10 @@ object KunMobileSummaryApi {
                 val code = connection.responseCode
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code == 401) KunApi.onUnauthorized(context, cookie)
+                if (KunApi.sessionCookie(context) != cookie) {
+                    return MobileSummary(false, "تغيّرت جلسة الحساب")
+                }
                 readSummary(code, text)
             } finally {
                 connection.disconnect()

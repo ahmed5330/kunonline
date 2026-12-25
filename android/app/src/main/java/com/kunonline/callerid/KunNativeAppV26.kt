@@ -20,8 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 /**
  * Kun Online Android v2.8.3 shell.
@@ -31,34 +29,35 @@ import kotlinx.coroutines.isActive
 @Composable
 fun KunNativeAppV26(activity: MainActivity) {
     val context = LocalContext.current
-    var hasSession by remember { mutableStateOf(KunApi.hasSession(context)) }
+    // Seed reactive session state once from encrypted store, then observe StateFlow with zero Keystore polling.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { KunApi.hasSession(context) }
+    }
+    val hasSession by KunApi.sessionActive.collectAsState()
     var showAddOrder by remember { mutableStateOf(false) }
     var showCollaboration by remember { mutableStateOf(false) }
     var showSystemSections by remember { mutableStateOf(false) }
     var homeRequest by remember { mutableIntStateOf(0) }
     var settingsRequest by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            hasSession = KunApi.hasSession(context)
-            if (!hasSession) {
-                showAddOrder = false
-                showCollaboration = false
-                showSystemSections = false
-            }
-            delay(800)
-        }
-    }
-
     LaunchedEffect(hasSession) {
-        if (hasSession) {
+        if (!hasSession) {
+            showAddOrder = false
+            showCollaboration = false
+            showSystemSections = false
+        } else {
             activity.maybeRequestOrderNotifications()
             // Login or restore: resume the background alert monitor if the user enabled it.
             OrderAlerts.resumeIfEnabled(context)
         }
     }
 
-    ForegroundPolling(key = "new-order-alerts", enabled = hasSession, intervalMillis = 30_000L) {
+    // Avoid redundant alert polling while the dedicated foreground OrderAlertService is already polling every 20s.
+    ForegroundPolling(
+        key = "new-order-alerts",
+        enabled = hasSession && !OrderAlerts.isEnabled(context),
+        intervalMillis = 30_000L
+    ) {
         withContext(Dispatchers.IO) { OrderNotifications.poll(context) }
     }
 

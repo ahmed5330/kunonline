@@ -319,14 +319,8 @@ private fun V23Breakdown(title: String, rows: List<Pair<String, Int>>) {
 fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Cache-first: the saved board is read synchronously, so the queue is on screen in the first
-    // frame instead of after a network round trip. The refresh below replaces it quietly.
-    var board by remember {
-        mutableStateOf(
-            KunCustomerServiceApi.cachedBoard(context)
-                ?: KunCustomerServiceApi.cachedBoardFromDisk(context)
-        )
-    }
+    // Instant in-memory hit only on UI thread; encrypted SQLite disk read runs on Dispatchers.IO below.
+    var board by remember { mutableStateOf(KunCustomerServiceApi.cachedBoard(context)) }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -337,15 +331,18 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
     var quickNoteOrder by remember { mutableStateOf<CsOrderUi?>(null) }
     var quickNoteText by remember { mutableStateOf("") }
     var quickNoteBusy by remember { mutableStateOf(false) }
-    var editorData by remember { mutableStateOf<CustomerServiceEditorData?>(null) }
+    var editorTarget by remember { mutableStateOf<Pair<String, CustomerServiceEditorData>?>(null) }
+    var editorLoading by remember { mutableStateOf(false) }
+    var inFlightOrders by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeBoardKey by remember { mutableStateOf("") }
 
-    // Display the last encrypted board immediately, if the server has already
-    // verified this account's selected store. Never treat cache as write access.
+    // Switch immediately to matching in-memory cache (or clear stale tab rows), then read disk cache on IO.
     LaunchedEffect(storeFilter, stateFilter) {
-        if (board == null) {
-            val requestedStore = storeFilter
-            val requestedState = stateFilter
+        val requestedStore = storeFilter
+        val requestedState = stateFilter
+        val memoryHit = KunCustomerServiceApi.cachedBoard(context, requestedStore, requestedState)
+        board = memoryHit
+        if (memoryHit == null) {
             val saved = withContext(Dispatchers.IO) {
                 KunCustomerServiceApi.cachedBoardFromDisk(context, requestedStore, requestedState)
             }
@@ -572,14 +569,20 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                         onNotes = { quickNoteOrder = order; quickNoteText = "" },
                         onEditShipping = { openCustomerServiceJntEditor(context, order.id, order.storeId) },
                         onCall = {
-                            if (order.phone.isNotBlank()) {
+                            if (order.phone.isNotBlank() && order.id !in inFlightOrders) {
+                                inFlightOrders = inFlightOrders + order.id
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) {
-                                        KunCustomerServiceApi.claimContact(context, order.id)
+                                        KunCustomerServiceApi.claimContact(
+                                            context, order.id,
+                                            selectedClientId = order.clientId,
+                                            selectedStoreId = order.storeId
+                                        )
                                     }
+                                    inFlightOrders = inFlightOrders - order.id
                                     if (result.ok) {
                                         runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${order.phone}")))
+                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(order.phone)}")))
                                         }
                                         refreshBoard(order.id)
                                         onGlobalRefresh()
@@ -590,12 +593,22 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                             }
                         },
                         onWhatsApp = {
-                            if (order.phone.isNotBlank()) {
+                            if (order.phone.isNotBlank() && order.id !in inFlightOrders) {
+                                inFlightOrders = inFlightOrders + order.id
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) {
-                                        val contact = KunCustomerServiceApi.logContact(context, order.id, "whatsapp", "contact")
-                                        if (contact.ok) KunCustomerServiceApi.logWhatsapp(context, order.id) else contact
+                                        val contact = KunCustomerServiceApi.logContact(
+                                            context, order.id, "whatsapp", "contact",
+                                            selectedClientId = order.clientId,
+                                            selectedStoreId = order.storeId
+                                        )
+                                        if (contact.ok) KunCustomerServiceApi.logWhatsapp(
+                                            context, order.id,
+                                            selectedClientId = order.clientId,
+                                            selectedStoreId = order.storeId
+                                        ) else contact
                                     }
+                                    inFlightOrders = inFlightOrders - order.id
                                     if (result.ok) {
                                         val number = v23WhatsappPhone(order.phone)
                                         runCatching {
@@ -659,8 +672,11 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                         quickNoteBusy = true
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
-                                KunCustomerServiceApi.addNote(context, noteOrder.id, quickNoteText.trim(),
-                                    selectedClientId = noteOrder.clientId)
+                                KunCustomerServiceApi.addNote(
+                                    context, noteOrder.id, quickNoteText.trim(),
+                                    selectedClientId = noteOrder.clientId,
+                                    selectedStoreId = noteOrder.storeId
+                                )
                             }
                             quickNoteBusy = false
                             if (result.ok) {
@@ -694,24 +710,32 @@ fun V23CustomerService(snapshot: CommerceSnapshot, onGlobalRefresh: () -> Unit) 
                 openCustomerServiceJntEditor(context, order.id, order.storeId)
             },
             onEdit = {
-                loading = true
+                if (editorLoading) return@V23OrderDetailDialog
+                editorLoading = true
+                val targetId = order.id
                 scope.launch {
-                    val data = withContext(Dispatchers.IO) { KunCustomerServiceApi.fetchEditorData(context, order.id) }
-                    loading = false
-                    if (data.ok) editorData = data else Toast.makeText(context, data.message, Toast.LENGTH_LONG).show()
+                    val data = withContext(Dispatchers.IO) {
+                        KunCustomerServiceApi.fetchEditorData(
+                            context, targetId,
+                            selectedStoreId = order.storeId,
+                            selectedClientId = order.clientId
+                        )
+                    }
+                    editorLoading = false
+                    if (data.ok) editorTarget = targetId to data else Toast.makeText(context, data.message, Toast.LENGTH_LONG).show()
                 }
             }
         )
     }
 
-    editorData?.let { data ->
+    editorTarget?.let { (editingOrderId, data) ->
         V23EditOrderDialog(
-            orderId = selectedOrder?.id.orEmpty(),
+            orderId = editingOrderId,
             data = data,
-            onDismiss = { editorData = null },
+            onDismiss = { editorTarget = null },
             onSaved = {
-                editorData = null
-                refreshBoard(selectedOrder?.id)
+                editorTarget = null
+                refreshBoard(editingOrderId)
                 onGlobalRefresh()
             }
         )
@@ -977,6 +1001,7 @@ private fun V23OrderDetailDialog(
     var awb by remember(order.id, order.awb) { mutableStateOf(order.awb) }
     var note by remember(order.id) { mutableStateOf("") }
     var cancelReason by remember(order.id) { mutableStateOf("") }
+    var returnType by remember(order.id) { mutableStateOf("full") }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmShip by remember(order.id) { mutableStateOf(false) }
     var enrichedProducts by remember(order.id) { mutableStateOf<List<String>>(emptyList()) }
@@ -1061,34 +1086,77 @@ private fun V23OrderDetailDialog(
 
                 HorizontalDivider()
                 Text("تغيير الحالة", fontWeight = FontWeight.Bold)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    v23AllStates().forEach { state ->
-                        FilterChip(selected = selectedState == state.first, onClick = { selectedState = state.first }, label = { Text(labels[state.first] ?: state.second) })
+                val isTerminalLocked = order.state in setOf("collected", "cancelled")
+                val isPostShipping = order.state in setOf("shipped", "signed", "collected", "returned")
+                if (isTerminalLocked) {
+                    Text(
+                        "هذا الطلب في حالة نهائية (${labels[order.state] ?: v23StateLabel(order.state)}) ولا يمكن تغيير حالته مباشرة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KunColors.Ink2
+                    )
+                } else {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        v23AllStates()
+                            .filterNot { it.first == "cancelled" && isPostShipping }
+                            .forEach { state ->
+                                FilterChip(selected = selectedState == state.first, onClick = { selectedState = state.first }, label = { Text(labels[state.first] ?: state.second) })
+                            }
                     }
+                    if (selectedState == "deferred") {
+                        OutlinedTextField(value = deferUntil, onValueChange = { deferUntil = it }, label = { Text("تاريخ التأجيل YYYY-MM-DD") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    }
+                    if (selectedState == "cancelled" || selectedState == "returned") {
+                        if (selectedState == "returned") {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("full" to "مرتجع كامل", "partial" to "مرتجع جزئي", "exchange" to "استبدال").forEach { (id, label) ->
+                                    FilterChip(selected = returnType == id, onClick = { returnType = id }, label = { Text(label) })
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = cancelReason,
+                            onValueChange = { cancelReason = it },
+                            label = { Text(if (selectedState == "returned") "سبب المرتجع (إجباري — حرفان على الأقل)" else "سبب الإلغاء (إجباري — حرفان على الأقل)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (selectedState == "shipped") confirmShip = true
+                            else runAction({
+                                KunCustomerServiceApi.updateState(
+                                    context, order.id, selectedState, deferUntil, order.stockBatchId, cancelReason,
+                                    selectedClientId = order.clientId,
+                                    returnType = returnType,
+                                    selectedStoreId = order.storeId
+                                )
+                            })
+                        },
+                        enabled = !actionBusy && selectedState.isNotBlank() && selectedState != order.state &&
+                            (selectedState != "deferred" || deferUntil.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) &&
+                            ((selectedState != "cancelled" && selectedState != "returned") || cancelReason.trim().length >= 2) &&
+                            (selectedState != "shipped" || order.state in setOf("confirmed", "preparing")),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("حفظ الحالة") }
                 }
-                if (selectedState == "deferred") {
-                    OutlinedTextField(value = deferUntil, onValueChange = { deferUntil = it }, label = { Text("تاريخ التأجيل YYYY-MM-DD") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                }
-                if (selectedState == "cancelled") {
-                    OutlinedTextField(value = cancelReason, onValueChange = { cancelReason = it },
-                        label = { Text("سبب الإلغاء (إجباري)") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-                }
-                Button(
-                    onClick = {
-                        if (selectedState == "shipped") confirmShip = true
-                        else runAction({ KunCustomerServiceApi.updateState(context, order.id, selectedState, deferUntil, order.stockBatchId, cancelReason) })
-                    },
-                    enabled = !actionBusy && selectedState.isNotBlank() &&
-                        (selectedState != "deferred" || deferUntil.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) &&
-                        (selectedState != "cancelled" || cancelReason.isNotBlank()) &&
-                        (selectedState != "shipped" || order.state in setOf("confirmed", "preparing")),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("حفظ الحالة") }
 
                 HorizontalDivider()
                 Text("البوليصة AWB", fontWeight = FontWeight.Bold)
                 OutlinedTextField(value = awb, onValueChange = { awb = it }, label = { Text("رقم البوليصة") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedButton(onClick = { runAction({ KunCustomerServiceApi.saveAwb(context, order.id, awb) }) }, enabled = !actionBusy, modifier = Modifier.fillMaxWidth()) { Text("حفظ AWB") }
+                OutlinedButton(
+                    onClick = {
+                        runAction({
+                            KunCustomerServiceApi.saveAwb(
+                                context, order.id, awb,
+                                selectedClientId = order.clientId,
+                                selectedStoreId = order.storeId
+                            )
+                        })
+                    },
+                    enabled = !actionBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("حفظ AWB") }
 
                 HorizontalDivider()
                 Text("التواصل والملاحظات", fontWeight = FontWeight.Bold)
@@ -1097,15 +1165,33 @@ private fun V23OrderDetailDialog(
                         OutlinedButton(
                             onClick = {
                                 runAction(
-                                    { KunCustomerServiceApi.claimContact(context, order.id) },
-                                    after = { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${order.phone}"))) }
+                                    {
+                                        KunCustomerServiceApi.claimContact(
+                                            context, order.id,
+                                            selectedClientId = order.clientId,
+                                            selectedStoreId = order.storeId
+                                        )
+                                    },
+                                    after = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(order.phone)}")))
+                                        }
+                                    }
                                 )
                             },
                             modifier = Modifier.weight(1f), enabled = !actionBusy
                         ) { Icon(Icons.Outlined.Call, null); Spacer(Modifier.width(4.dp)); Text("مكالمة") }
                     }
                     OutlinedButton(
-                        onClick = { runAction({ KunCustomerServiceApi.logContact(context, order.id, "phone", "contact") }) },
+                        onClick = {
+                            runAction({
+                                KunCustomerServiceApi.logContact(
+                                    context, order.id, "phone", "contact",
+                                    selectedClientId = order.clientId,
+                                    selectedStoreId = order.storeId
+                                )
+                            })
+                        },
                         modifier = Modifier.weight(1f), enabled = !actionBusy
                     ) { Text("تواصل") }
                 }
@@ -1116,8 +1202,16 @@ private fun V23OrderDetailDialog(
                             actionBusy = true
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) {
-                                    val contact = KunCustomerServiceApi.logContact(context, order.id, "whatsapp", "contact")
-                                    if (contact.ok) KunCustomerServiceApi.logWhatsapp(context, order.id) else contact
+                                    val contact = KunCustomerServiceApi.logContact(
+                                        context, order.id, "whatsapp", "contact",
+                                        selectedClientId = order.clientId,
+                                        selectedStoreId = order.storeId
+                                    )
+                                    if (contact.ok) KunCustomerServiceApi.logWhatsapp(
+                                        context, order.id,
+                                        selectedClientId = order.clientId,
+                                        selectedStoreId = order.storeId
+                                    ) else contact
                                 }
                                 actionBusy = false
                                 if (result.ok) {
@@ -1132,7 +1226,18 @@ private fun V23OrderDetailDialog(
                 }
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("ملاحظة داخلية") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                 Button(
-                    onClick = { runAction({ KunCustomerServiceApi.addNote(context, order.id, note) }, after = { note = "" }) },
+                    onClick = {
+                        runAction(
+                            {
+                                KunCustomerServiceApi.addNote(
+                                    context, order.id, note,
+                                    selectedClientId = order.clientId,
+                                    selectedStoreId = order.storeId
+                                )
+                            },
+                            after = { note = "" }
+                        )
+                    },
                     enabled = !actionBusy && note.isNotBlank(), modifier = Modifier.fillMaxWidth()
                 ) { Text("إضافة الملاحظة") }
 

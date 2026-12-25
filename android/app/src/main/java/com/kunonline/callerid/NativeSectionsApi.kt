@@ -281,21 +281,26 @@ object NativeSectionsApi {
         return runCatching {
             val connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
+                instanceFollowRedirects = false
                 connectTimeout = 12_000
                 readTimeout = 30_000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Cookie", cookie)
-                setRequestProperty("X-Kun-Mobile", "native-android/2.8.5")
+                setRequestProperty("X-Kun-Mobile", "native-android/${BuildConfig.VERSION_NAME}")
                 if (body != null) doOutput = true
             }
-            if (body != null) {
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val (code, text) = try {
+                if (body != null) {
+                    connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                status to stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            } finally {
+                connection.disconnect()
             }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            connection.disconnect()
+            if (code == 401) KunApi.onUnauthorized(context, cookie)
 
             val obj = runCatching { JSONObject(text) }.getOrNull()
             val array = if (obj == null) runCatching { JSONArray(text) }.getOrNull() else null

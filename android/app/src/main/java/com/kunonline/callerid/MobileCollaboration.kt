@@ -126,8 +126,9 @@ private object MobileChatApi {
                 "/api/collaboration/bootstrap?clientId=${enc(clientId)}&storeId=${enc(storeId)}",
                 cookie
             )
+            if (response.code == 401) KunApi.onUnauthorized(context, cookie)
             if (response.code !in 200..299) {
-                return ChatResult(false, error = errorText(response.body).ifBlank { "تعذر تحميل التواصل" })
+                return ChatResult(false, error = errorText(response.body).ifBlank { if (response.code == 401) "انتهت الجلسة — سجّل الدخول مرة أخرى" else "تعذر تحميل التواصل" })
             }
             val root = response.body
             val meId = root.optJSONObject("me")?.validText("id").orEmpty()
@@ -155,8 +156,9 @@ private object MobileChatApi {
                 "/api/collaboration/conversations/${enc(conversationId)}/messages?clientId=${enc(data.clientId)}&storeId=${enc(data.storeId)}",
                 cookie
             )
+            if (response.code == 401) KunApi.onUnauthorized(context, cookie)
             if (response.code !in 200..299) {
-                return ChatResult(false, error = errorText(response.body).ifBlank { "تعذر تحميل الرسائل" })
+                return ChatResult(false, error = errorText(response.body).ifBlank { if (response.code == 401) "انتهت الجلسة — سجّل الدخول مرة أخرى" else "تعذر تحميل الرسائل" })
             }
             val array = response.body.optJSONArray("messages") ?: JSONArray()
             val rows = buildList {
@@ -192,8 +194,9 @@ private object MobileChatApi {
                 cookie,
                 payload.toString()
             )
+            if (response.code == 401) KunApi.onUnauthorized(context, cookie)
             if (response.code !in 200..299) {
-                return ChatResult(false, error = errorText(response.body).ifBlank { "تعذر إرسال الرسالة" })
+                return ChatResult(false, error = errorText(response.body).ifBlank { if (response.code == 401) "انتهت الجلسة — سجّل الدخول مرة أخرى" else "تعذر إرسال الرسالة" })
             }
             ChatResult(true, Unit)
         }.getOrElse { ChatResult(false, error = "تعذر إرسال الرسالة") }
@@ -208,8 +211,9 @@ private object MobileChatApi {
                 .put("type", "direct")
                 .put("targetUserId", memberId)
             val response = request("POST", "/api/collaboration/conversations", cookie, payload.toString())
+            if (response.code == 401) KunApi.onUnauthorized(context, cookie)
             if (response.code !in 200..299) {
-                return ChatResult(false, error = errorText(response.body).ifBlank { "تعذر بدء المحادثة" })
+                return ChatResult(false, error = errorText(response.body).ifBlank { if (response.code == 401) "انتهت الجلسة — سجّل الدخول مرة أخرى" else "تعذر بدء المحادثة" })
             }
             val id = response.body.validText("id")
             if (id.isBlank()) ChatResult(false, error = "تعذر قراءة المحادثة الجديدة") else ChatResult(true, id)
@@ -261,6 +265,7 @@ private object MobileChatApi {
     private fun request(method: String, path: String, cookie: String, body: String? = null): HttpResult {
         val connection = (URL(COLLAB_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = 10_000
             readTimeout = 20_000
             setRequestProperty("Cookie", cookie)
@@ -344,22 +349,29 @@ fun MobileCollaborationDialog(onDismiss: () -> Unit, onHome: () -> Unit = onDism
         if (!result.ok) error = result.message
         else {
             availableStores = result.stores
-            selectedStore = result.stores.firstOrNull {
-                it.clientId == result.current.clientId && it.storeId == result.current.storeId
-            } ?: result.stores.singleOrNull()
+            if (selectedStore == null || result.stores.none { it.clientId == selectedStore?.clientId && it.storeId == selectedStore?.storeId }) {
+                selectedStore = result.stores.firstOrNull {
+                    it.clientId == result.current.clientId && it.storeId == result.current.storeId
+                } ?: result.stores.singleOrNull()
+            }
         }
     }
 
     LaunchedEffect(selectedStore?.clientId, selectedStore?.storeId, selectedId) {
         if (selectedStore == null) return@LaunchedEffect
-        var first = true
-        while (isActive) {
-            val target = selectedId
-            if (target == null) refreshBootstrap(quiet = !first)
-            else refreshMessages(target, data, quiet = !first)
-            first = false
-            delay(COLLAB_POLL_MS)
-        }
+        val target = selectedId
+        if (target == null) refreshBootstrap(quiet = false)
+        else refreshMessages(target, data, quiet = false)
+    }
+
+    ForegroundPolling(
+        key = Triple(selectedStore?.clientId, selectedStore?.storeId, selectedId),
+        enabled = selectedStore != null,
+        intervalMillis = COLLAB_POLL_MS
+    ) {
+        val target = selectedId
+        if (target == null) refreshBootstrap(quiet = true)
+        else refreshMessages(target, data, quiet = true)
     }
 
     LaunchedEffect(messages.lastOrNull()?.id, selectedId) {
@@ -683,12 +695,13 @@ fun MobileCollaborationDialog(onDismiss: () -> Unit, onHome: () -> Unit = onDism
                                                 containerColor = KunColors.Chrome, contentColor = Color.White
                                             ),
                                             onClick = {
+                                                if (sending) return@FilledIconButton
                                                 val target = selectedId ?: return@FilledIconButton
                                                 val active = data ?: return@FilledIconButton
                                                 val text = draft.trim()
                                                 if (text.isBlank()) return@FilledIconButton
+                                                sending = true
                                                 scope.launch {
-                                                    sending = true
                                                     val result = withContext(Dispatchers.IO) {
                                                         MobileChatApi.send(context, active, target, text)
                                                     }

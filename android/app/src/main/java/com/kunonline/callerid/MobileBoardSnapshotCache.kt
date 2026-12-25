@@ -42,6 +42,7 @@ object MobileBoardSnapshotCache {
         loadWithMeta(context, session, clientId, storeId, state)?.first
 
     /** The saved board plus when it was written and how big it is on disk. */
+    @Synchronized
     fun loadWithMeta(
         context: Context,
         session: String,
@@ -67,6 +68,7 @@ object MobileBoardSnapshotCache {
         }.getOrNull()
     }
 
+    @Synchronized
     fun save(context: Context, session: String, clientId: String, storeId: String, state: String, data: JSONObject): Boolean {
         if (session.isBlank() || clientId.isBlank() || data.optJSONArray("orders") == null) return false
         return runCatching {
@@ -83,8 +85,8 @@ object MobileBoardSnapshotCache {
                         put("saved_at_ms", System.currentTimeMillis())
                     }
                     check(db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
-                    // Revoke access to snapshots from previously selected stores.
-                    db.delete(TABLE, "scope_key<>?", arrayOf(key))
+                    // Keep sibling state tabs for the same active session/store; prune only stale snapshots > 24h.
+                    db.delete(TABLE, "saved_at_ms<?", arrayOf((System.currentTimeMillis() - MAX_AGE_MS).toString()))
                     db.setTransactionSuccessful()
                 } finally {
                     db.endTransaction()
@@ -95,11 +97,9 @@ object MobileBoardSnapshotCache {
     }
 
     /**
-     * Keep the rows we already have and let this page replace the ones it carries.
-     *
-     * A refresh only reads the first page, so replacing the whole snapshot would throw away the
-     * rows the agent had already paged to. Keeping them means the queue the agent left open is
-     * still there on the next cold start; a row that comes back from the server wins by id.
+     * Keep newest server rows at the head and never mutate caller's incoming JSON.
+     * On offset == 0 refresh, fresh rows come first and non-stale paged tail rows follow
+     * (without resurrecting confirmed/cancelled rows that were evicted from the head window).
      */
     private fun mergeRows(db: SQLiteDatabase, key: String, incoming: JSONObject): JSONObject {
         val previous = db.query(TABLE, arrayOf("encrypted_json"), "scope_key=?", arrayOf(key),
@@ -109,25 +109,35 @@ object MobileBoardSnapshotCache {
 
         val rows = LinkedHashMap<String, JSONObject>()
         val now = System.currentTimeMillis()
+        val offset = incoming.optInt("offset", 0)
         fun absorb(array: org.json.JSONArray?, fresh: Boolean) {
             if (array == null) return
             for (i in 0 until array.length()) {
-                val row = array.optJSONObject(i) ?: continue
-                val id = row.optString("id")
+                val rawRow = array.optJSONObject(i) ?: continue
+                val id = rawRow.optString("id")
                 if (id.isBlank()) continue
                 if (fresh) {
-                    row.put("seenAt", now)
-                    rows[id] = row
-                } else {
-                    // A row the server has not confirmed recently may have moved to another status
-                    // (confirmed, cancelled) and must not sit in the queue looking pending forever.
-                    val seen = row.optLong("seenAt", 0L)
-                    if (now - seen <= STALE_ROW_MS) rows[id] = row
+                    val copy = JSONObject(rawRow.toString())
+                    copy.put("seenAt", now)
+                    rows[id] = copy
+                } else if (!rows.containsKey(id)) {
+                    val seen = rawRow.optLong("seenAt", 0L)
+                    if (now - seen <= STALE_ROW_MS) rows[id] = rawRow
                 }
             }
         }
-        absorb(previous?.optJSONArray("orders"), fresh = false)
-        absorb(incoming.optJSONArray("orders"), fresh = true)
+        if (offset == 0) {
+            // Newest page 0 rows ALWAYS appear first; if fewer than a full page returned, replace completely
+            // so confirmed/cancelled orders never linger as phantom pending rows.
+            absorb(incoming.optJSONArray("orders"), fresh = true)
+            val incomingCount = incoming.optJSONArray("orders")?.length() ?: 0
+            if (incomingCount >= KunCustomerServiceApi.CARD_PAGE_SIZE) {
+                absorb(previous?.optJSONArray("orders"), fresh = false)
+            }
+        } else {
+            absorb(previous?.optJSONArray("orders"), fresh = false)
+            absorb(incoming.optJSONArray("orders"), fresh = true)
+        }
 
         val merged = JSONObject(incoming.toString())
         val array = org.json.JSONArray()
@@ -142,6 +152,7 @@ object MobileBoardSnapshotCache {
         return merged
     }
 
+    @Synchronized
     fun clear(context: Context) {
         runCatching { Storage(context).use { it.writableDatabase.delete(TABLE, null, null) } }
     }

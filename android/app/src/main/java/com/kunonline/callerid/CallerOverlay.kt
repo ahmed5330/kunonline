@@ -1,6 +1,9 @@
 package com.kunonline.callerid
 
 import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,6 +24,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlin.concurrent.thread
 
 object CallerOverlay {
@@ -28,7 +33,12 @@ object CallerOverlay {
     private var currentManager: WindowManager? = null
     private var privacyReceiver: BroadcastReceiver? = null
     private var privacyReceiverContext: Context? = null
+    @Volatile private var activeCallToken: String = ""
+    @Volatile private var dismissedCallToken: String = ""
     private val handler = Handler(Looper.getMainLooper())
+    private const val FALLBACK_CHANNEL_ID = "kun_caller_fallback"
+    private const val FALLBACK_NOTIFICATION_ID = 41209
+    private val LOCKED_DECISION_STATES = setOf("shipped", "signed", "collected", "cancelled", "returned")
 
     private const val CHROME = 0xFF15599B.toInt()
     private const val PINE = 0xFF16A773.toInt()
@@ -61,21 +71,52 @@ object CallerOverlay {
         else -> state.orEmpty()
     }
 
-    fun show(context: Context, customer: CallerCustomer, incoming: Boolean) {
+    private fun showFallbackNotification(app: Context, customer: CallerCustomer, incoming: Boolean) {
+        if (!OrderNotifications.permissionGranted(app)) return
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(FALLBACK_CHANNEL_ID, "بطاقة المتصل (بدون إذن الظهور)", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "إشعار سريع لفتح بطاقة العميل عند عدم تفعيل إذن الظهور فوق التطبيقات."
+            }
+        )
+        val openIntent = Intent(app, CallerCardActivity::class.java).apply {
+            putExtra("phone", customer.phone)
+            putExtra("incoming", incoming)
+            putExtra("kun_caller_payload", CallerPayload.encode(customer))
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pi = PendingIntent.getActivity(
+            app, (customer.phone + ":" + customer.orderId).hashCode().and(0x7fffffff), openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = (if (incoming) "مكالمة واردة • " else "مكالمة صادرة • ") + customer.name.ifBlank { "عميل كن أونلاين" }
+        val text = listOfNotNull(customer.product, customer.total?.let { callerPriceText(it) }, customer.gov).joinToString(" · ")
+        val notif = NotificationCompat.Builder(app, FALLBACK_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(title)
+            .setContentText(text.ifBlank { "اضغط لفتح بطاقة العميل والطلب" })
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { manager.notify(FALLBACK_NOTIFICATION_ID, notif) }
+    }
+
+    fun show(context: Context, customer: CallerCustomer, incoming: Boolean, callToken: String = "", onlyIfNotDismissed: Boolean = false) {
         val app = context.applicationContext
         handler.post {
-            if (!Settings.canDrawOverlays(app)) {
-                runCatching {
-                    app.startActivity(Intent(app, CallerCardActivity::class.java).apply {
-                        putExtra("phone", customer.phone)
-                        putExtra("incoming", incoming)
-                        putExtra("kun_caller_payload", CallerPayload.encode(customer))
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
-                }
+            if (onlyIfNotDismissed && callToken.isNotBlank() && dismissedCallToken == callToken) {
                 return@post
             }
-            dismiss()
+            if (!Settings.canDrawOverlays(app)) {
+                // On Android 10-15 background activity starts are blocked by BAL restrictions;
+                // post a high-priority notification instead so the agent can tap straight into CallerCardActivity.
+                showFallbackNotification(app, customer, incoming)
+                return@post
+            }
+            dismissInternal(markDismissed = false)
+            activeCallToken = callToken
             val locked = (app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -264,7 +305,12 @@ object CallerOverlay {
                 LinearLayout.LayoutParams(0, app.dp(heightDp), weight).apply {
                     setMargins(app.dp(2), 0, app.dp(2), 0)
                 }
-            fun decision(button: Button, orderId: String, target: String) {
+            val decisionButtons = mutableListOf<Button>()
+            fun setDecisionsEnabled(enabled: Boolean) {
+                decisionButtons.forEach { it.isEnabled = enabled }
+            }
+            fun decision(orderId: String, target: String) {
+                if (decisionButtons.any { !it.isEnabled }) return
                 if (target == "cancelled") {
                     dismiss()
                     runCatching {
@@ -280,9 +326,13 @@ object CallerOverlay {
                     }
                     return
                 }
-                button.isEnabled = false
+                setDecisionsEnabled(false)
                 thread(name = "kun-call-decision") {
-                    val result = KunCustomerServiceApi.updateState(app, orderId, target, selectedClientId = customer.clientId)
+                    val result = KunCustomerServiceApi.updateState(
+                        app, orderId, target,
+                        selectedClientId = customer.clientId,
+                        selectedStoreId = customer.storeId
+                    )
                     handler.post {
                         Toast.makeText(app, if (result.ok) {
                             when (target) {
@@ -291,25 +341,27 @@ object CallerOverlay {
                                 else -> "تم نقل الأوردر إلى العميل لا يرد"
                             }
                         } else result.message, Toast.LENGTH_LONG).show()
-                        if (result.ok) dismiss() else button.isEnabled = true
+                        if (result.ok) dismiss() else setDecisionsEnabled(true)
                     }
                 }
             }
-            if (!locked) {
+            val canQuickDecide = customer.status.orEmpty().lowercase() !in LOCKED_DECISION_STATES
+            if (!locked && canQuickDecide) {
                 customer.orderId?.takeIf { it.isNotBlank() }?.let { orderId ->
                     val primary = LinearLayout(app).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER
                     }
                     val confirmed = actionButton("تم\nالتأكيد", PINE, Color.WHITE).apply {
-                        setOnClickListener { button -> decision(button as Button, orderId, "confirmed") }
+                        setOnClickListener { decision(orderId, "confirmed") }
                     }
                     val noAnswer = actionButton("العميل\nلا يرد", 0xFFE9A21F.toInt(), Color.WHITE).apply {
-                        setOnClickListener { button -> decision(button as Button, orderId, "no_answer") }
+                        setOnClickListener { decision(orderId, "no_answer") }
                     }
                     val cancelled = actionButton("العميل\nلغى", 0xFFDD5364.toInt(), Color.WHITE).apply {
-                        setOnClickListener { button -> decision(button as Button, orderId, "cancelled") }
+                        setOnClickListener { decision(orderId, "cancelled") }
                     }
+                    decisionButtons += listOf(confirmed, noAnswer, cancelled)
                     primary.addView(confirmed, weighted(confirmed, 1.15f, 44))
                     primary.addView(noAnswer, weighted(noAnswer, 1f, 44))
                     primary.addView(cancelled, weighted(cancelled, 1f, 44))
@@ -429,7 +481,7 @@ object CallerOverlay {
                         addAction(Intent.ACTION_SCREEN_OFF)
                         addAction(Intent.ACTION_SCREEN_ON)
                     }
-                    app.registerReceiver(receiver, filter)
+                    ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
                     privacyReceiver = receiver
                     privacyReceiverContext = app
                 }.onFailure {
@@ -466,6 +518,18 @@ object CallerOverlay {
     }
 
     fun dismiss() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dismissInternal(markDismissed = true)
+        } else {
+            handler.post { dismissInternal(markDismissed = true) }
+        }
+    }
+
+    private fun dismissInternal(markDismissed: Boolean) {
+        if (markDismissed && activeCallToken.isNotBlank()) {
+            dismissedCallToken = activeCallToken
+        }
+        activeCallToken = ""
         val receiver = privacyReceiver
         val receiverContext = privacyReceiverContext
         privacyReceiver = null

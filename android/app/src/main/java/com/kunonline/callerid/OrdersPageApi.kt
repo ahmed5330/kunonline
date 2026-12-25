@@ -46,7 +46,8 @@ object KunOrdersPageApi {
         limit: Int = PAGE_SIZE,
         query: String = "",
         from: String = "",
-        to: String = ""
+        to: String = "",
+        tab: String = "all"
     ): OrdersPageResult {
         val cookie = KunApi.sessionCookie(context) ?: return OrdersPageResult(false, "سجّل الدخول أولاً")
         val scope = KunApi.resolveScope(cookie, context)
@@ -55,8 +56,7 @@ object KunOrdersPageApi {
             if (scope.storeId.isNotBlank()) add("storeId=" + enc(scope.storeId))
             add("limit=" + limit.coerceIn(5, 200))
             add("offset=" + offset.coerceAtLeast(0))
-            // "all" keeps the full authorised set so the app's own status chips stay in charge.
-            add("tab=all")
+            add("tab=" + enc(tab.ifBlank { "all" }))
             add("sort=age")
             add("dir=desc")
             if (query.isNotBlank()) add("q=" + enc(query))
@@ -66,6 +66,7 @@ object KunOrdersPageApi {
         return try {
             val connection = (URL(BASE_URL + "/api/orders/page?" + params).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 10_000
                 readTimeout = 20_000
                 setRequestProperty("Accept", "application/json")
@@ -76,6 +77,10 @@ object KunOrdersPageApi {
                 val code = connection.responseCode
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code == 401) KunApi.onUnauthorized(context, cookie)
+                if (KunApi.sessionCookie(context) != cookie) {
+                    return OrdersPageResult(false, "تغيّرت جلسة الحساب")
+                }
                 readPage(code, text)
             } finally {
                 connection.disconnect()

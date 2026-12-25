@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /** Persisted state for the background order-alert monitor. */
 object OrderAlerts {
@@ -98,6 +99,11 @@ object OrderAlerts {
         OrderAlertService.stop(context)
     }
 
+    fun clearForLogout(context: Context) {
+        OrderAlertService.stop(context)
+        prefs(context).edit().clear().apply()
+    }
+
     /** Called on app start, after login and after a reboot: resume only what the user enabled. */
     fun resumeIfEnabled(context: Context) {
         if (isEnabled(context) && KunApi.hasSession(context)) OrderAlertService.start(context)
@@ -125,8 +131,9 @@ class OrderAlertService : Service() {
         super.onCreate()
         OrderAlerts.clearStoppedBySystem(this)
         createChannel()
-        startForegroundCompat(buildNotification(lastPollText()))
-        startLoop()
+        if (!startForegroundSafe(buildNotification(lastPollText()))) {
+            stopSelf()
+        }
     }
 
     private fun startLoop() {
@@ -172,8 +179,8 @@ class OrderAlertService : Service() {
                 if (result.outcome == OrderNotifications.PollOutcome.AUTH ||
                     result.outcome == OrderNotifications.PollOutcome.NO_SESSION
                 ) {
-                    // No point hammering the server with a dead session. The notification keeps the
-                    // real reason; opening the app starts the service again and resumes polling.
+                    // Stop cleanly so no zombie foreground service lingers on a dead session.
+                    stopSelf()
                     return@launch
                 }
                 // While the device is idle every call fails anyway: back off instead of burning
@@ -196,9 +203,12 @@ class OrderAlertService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundCompat(buildNotification(lastPollText()))
+        if (!startForegroundSafe(buildNotification(lastPollText()))) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startLoop()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -208,9 +218,8 @@ class OrderAlertService : Service() {
     }
 
     /**
-     * Android 15 can time-limit foreground service types (dataSync/mediaProcessing get six hours
-     * per 24h and are then stopped through this callback). The monitor runs as `specialUse`, which
-     * has no such cap, but a clean stop here means the platform can never kill the app for it.
+     * Android 14/15 can time-limit foreground service types (dataSync/mediaProcessing get six hours
+     * per 24h and are then stopped through this callback). Override both API 34 and API 35 signatures.
      */
     override fun onTimeout(startId: Int) {
         OrderAlerts.markStoppedBySystem(this)
@@ -218,9 +227,17 @@ class OrderAlertService : Service() {
         stopSelf()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        OrderAlerts.markStoppedBySystem(this)
+        loop?.cancel()
+        stopSelf()
+    }
+
     private fun lastPollText(result: OrderNotifications.PollResult? = null): String {
         val (at, _) = OrderAlerts.lastPoll(this)
-        val time = if (at > 0L) SimpleDateFormat("HH:mm", Locale.US).format(Date(at)) else ""
+        val time = if (at > 0L) SimpleDateFormat("HH:mm", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Africa/Cairo")
+        }.format(Date(at)) else ""
         if (result != null && !result.ok) return describe(result, time)
         if (result == null) {
             val failure = OrderAlerts.lastFailure(this)
@@ -290,15 +307,22 @@ class OrderAlertService : Service() {
             .build()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        // `specialUse` has no 6-hour/24h cap (only dataSync and mediaProcessing do), so the
-        // monitor keeps running while the app is closed. dataSync stays declared for older devices.
-        when {
-            Build.VERSION.SDK_INT >= 34 ->
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            Build.VERSION.SDK_INT >= 29 ->
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            else -> startForeground(NOTIFICATION_ID, notification)
+    private fun startForegroundSafe(notification: Notification): Boolean {
+        return runCatching {
+            // `specialUse` has no 6-hour/24h cap (only dataSync and mediaProcessing do), so the
+            // monitor keeps running while the app is closed. dataSync stays declared for older devices.
+            when {
+                Build.VERSION.SDK_INT >= 34 ->
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                Build.VERSION.SDK_INT >= 29 ->
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                else -> startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrElse {
+            Log.w("KunOrderAlerts", "startForeground rejected by OS: ${it.javaClass.simpleName}")
+            OrderAlerts.markStoppedBySystem(this)
+            false
         }
     }
 

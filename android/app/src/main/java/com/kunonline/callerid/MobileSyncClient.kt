@@ -52,8 +52,13 @@ internal class MobileSyncSession(
         val accumulator = states.getOrPut(source) { MobileSyncAccumulator() }
         val endpoint = if (source.substringBefore('?') == "/api/state") "/api/mobile/state-sync" else "/api/mobile/board-sync"
         val query = source.substringAfter('?', "")
-        val syncPath = endpoint + "?" + query + if (accumulator.cursor.isBlank()) "" else "&cursor=" + URLEncoder.encode(accumulator.cursor, "UTF-8")
-        val response = if (elapsedTime() < legacyUntil) get(cookie, source) else get(cookie, syncPath)
+        val queryParts = buildList {
+            if (query.isNotBlank()) add(query)
+            if (accumulator.cursor.isNotBlank()) add("cursor=" + URLEncoder.encode(accumulator.cursor, "UTF-8"))
+        }.joinToString("&")
+        val syncPath = if (queryParts.isBlank()) endpoint else "$endpoint?$queryParts"
+        val useLegacy = elapsedTime() < legacyUntil
+        val response = if (useLegacy) get(cookie, source) else get(cookie, syncPath)
         if (response.code == 401 || response.code == 403) {
             clear()
             return response
@@ -77,13 +82,14 @@ internal class MobileSyncSession(
             return response
         }
         if (response.code !in 200..299) return response
-        if (elapsedTime() < legacyUntil) return response
+        if (useLegacy) return response
         val changed = try {
             accumulator.accept(response.body)
         } catch (_: Exception) {
             // Never merge a partial/corrupt delta. Rebase once from the server.
             states.remove(source)
-            val reset = get(cookie, endpoint + "?" + query)
+            val resetPath = if (query.isBlank()) endpoint else "$endpoint?$query"
+            val reset = get(cookie, resetPath)
             if (reset.code == 401 || reset.code == 403) {
                 clear()
                 return reset
@@ -120,6 +126,7 @@ internal class MobileSyncSession(
         network?.let { return it(cookie, path) }
         val connection = (URL("https://app.kun-online.com" + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 10_000
             readTimeout = 20_000
             setRequestProperty("Cookie", cookie)

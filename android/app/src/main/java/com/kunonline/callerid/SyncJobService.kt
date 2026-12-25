@@ -9,17 +9,36 @@ import android.content.Context
 import kotlin.concurrent.thread
 
 class SyncJobService : JobService() {
+    @Volatile private var worker: Thread? = null
+
     override fun onStartJob(params: JobParameters): Boolean {
-        thread(name = "kun-caller-sync") {
-            // Authenticated per-store alert feed runs even when the UI is closed.
-            runCatching { OrderNotifications.poll(this) }
-            val result = runCatching { KunApi.syncWithStoredSession(this) }.getOrNull()
-            jobFinished(params, result?.ok == false)
+        val app = applicationContext
+        if (!KunApi.hasSession(app)) {
+            cancel(app)
+            return false
+        }
+        worker = thread(name = "kun-caller-sync") {
+            try {
+                // Skip duplicate order-alert polling if the foreground monitor is already active.
+                if (!OrderAlerts.isEnabled(app)) {
+                    runCatching { OrderNotifications.poll(app) }
+                }
+                val result = runCatching { KunApi.syncWithStoredSession(app) }.getOrNull()
+                val shouldRetry = result?.ok == false && KunApi.hasSession(app)
+                if (!KunApi.hasSession(app)) cancel(app)
+                jobFinished(params, shouldRetry)
+            } finally {
+                worker = null
+            }
         }
         return true
     }
 
-    override fun onStopJob(params: JobParameters): Boolean = true
+    override fun onStopJob(params: JobParameters): Boolean {
+        worker?.interrupt()
+        worker = null
+        return KunApi.hasSession(applicationContext)
+    }
 
     companion object {
         private const val JOB_ID = 24091

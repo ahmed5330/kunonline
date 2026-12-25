@@ -33,6 +33,7 @@ object CustomerCache {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    @Synchronized
     fun replaceAll(context: Context, orders: JSONArray): Int {
         val grouped = linkedMapOf<String, MutableList<JSONObject>>()
         for (i in 0 until orders.length()) {
@@ -64,7 +65,8 @@ object CustomerCache {
                 .put("storeId", latest.optString("storeId"))
                 .put("storeName", latest.optString("storeName"))
                 .put("paymentStatus", latest.optString("paymentStatus", "unknown"))
-            editor.putString(keyFor(phone), SecureStore.encrypt(payload.toString()))
+            runCatching { SecureStore.encrypt(payload.toString()) }
+                .onSuccess { editor.putString(keyFor(phone), it) }
         }
         editor.putInt(META_COUNT, grouped.size)
         editor.putLong(META_SYNCED, System.currentTimeMillis())
@@ -118,6 +120,7 @@ object CustomerCache {
         }
     }
 
+    @Synchronized
     fun clear(context: Context) = runCatching {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }.getOrNull()

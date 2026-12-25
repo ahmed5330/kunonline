@@ -71,14 +71,14 @@ private enum class MobileV25Tab(val label: String) {
     SETTINGS("الإعدادات")
 }
 
-private enum class V25OrderFilter(val label: String, val states: Set<String>) {
-    ALL("الكل", emptySet()),
-    PENDING("انتظار التأكيد", setOf("pending", "new")),
-    CONTACT("لا يرد", setOf("no_answer")),
-    CONFIRMED("تم التأكيد", setOf("confirmed", "preparing")),
-    SHIPPING("الشحن", setOf("shipping", "in_shipping", "shipped", "signed")),
-    COLLECTED("تم التحصيل", setOf("collected")),
-    CLOSED("ملغي / مرتجع", setOf("cancelled", "returned"))
+private enum class V25OrderFilter(val label: String, val states: Set<String>, val serverTab: String = "all") {
+    ALL("الكل", emptySet(), "all"),
+    PENDING("انتظار التأكيد", setOf("pending", "new"), "pending"),
+    CONTACT("لا يرد", setOf("no_answer"), "no_answer"),
+    CONFIRMED("تم التأكيد", setOf("confirmed", "preparing"), "all"),
+    SHIPPING("الشحن", setOf("shipping", "in_shipping", "shipped", "signed"), "all"),
+    COLLECTED("تم التحصيل", setOf("collected"), "delivered"),
+    CLOSED("ملغي / مرتجع", setOf("cancelled", "returned"), "all")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,6 +92,7 @@ fun KunNativeAppV25(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sessionActive by KunApi.sessionActive.collectAsState()
     var loggedIn by remember { mutableStateOf(KunApi.hasSession(context)) }
     var snapshot by remember { mutableStateOf(KunApi.cachedSnapshot(context)) }
     var loading by remember { mutableStateOf(false) }
@@ -117,6 +118,18 @@ fun KunNativeAppV25(
     var storeAccessDiagnostic by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     val dateRevision = MobileDateFilterState.revision
+
+    LaunchedEffect(sessionActive) {
+        if (!sessionActive && loggedIn) {
+            loggedIn = false
+            snapshot = null
+            summary = null
+            storeOptions = emptyList()
+            currentStore = ScopeInfo()
+            displayName = ""
+            selected = MobileV25Tab.HOME
+        }
+    }
 
     LaunchedEffect(homeRequest) {
         if (homeRequest > 0) selected = MobileV25Tab.HOME
@@ -303,11 +316,11 @@ fun KunNativeAppV25(
     }
     // The home screen renders the summary; the state poll above only keeps the
     // caller-ID cache current, so it no longer drives what the screen shows.
-    LaunchedEffect(selected, dateRevision, loggedIn) {
+    LaunchedEffect(selected, dateRevision, loggedIn, currentStore) {
         if (loggedIn && selected == MobileV25Tab.HOME) loadSummary()
     }
     ForegroundPolling(
-        key = "home-summary" to dateRevision,
+        key = Triple("home-summary", dateRevision, currentStore),
         enabled = loggedIn && selected == MobileV25Tab.HOME,
         intervalMillis = V25_HOME_SUMMARY_MS
     ) { loadSummary() }
@@ -503,6 +516,7 @@ fun KunNativeAppV25(
                                                 }
                                                 if (result.ok) {
                                                     snapshot = null
+                                                    summary = null
                                                     newOrdersNotice = ""
                                                     lastSyncAt = 0L
                                                     // The live new-order cursor belongs to the previous store.
@@ -532,6 +546,7 @@ fun KunNativeAppV25(
                                 )
                                 MobileV25Tab.ORDERS -> V25Orders(
                                     snapshot = snapshot ?: CommerceSnapshot(),
+                                    currentStore = currentStore,
                                     onRefresh = { refresh(false) }
                                 )
                                 MobileV25Tab.CUSTOMER_SERVICE -> V25CustomerServiceHub(
@@ -552,12 +567,12 @@ fun KunNativeAppV25(
                                     onRefresh = { refresh(true) },
                                     onLogout = {
                                         KunApi.logout(context)
-                                        OrderAlertService.stop(context)
-                                        KunCustomerServiceApi.resetLiveCursor(context)
-                                        CallActivityStore.clear(context)
-                                        SyncJobService.cancel(context)
                                         loggedIn = false
                                         snapshot = null
+                                        summary = null
+                                        storeOptions = emptyList()
+                                        currentStore = ScopeInfo()
+                                        displayName = ""
                                         selected = MobileV25Tab.HOME
                                     }
                                 )
@@ -967,26 +982,27 @@ private fun V25Home(
             val metrics = remember(summary, snapshotMetrics) {
                 summary?.let { v25SummaryMetrics(it, snapshotMetrics.profit) } ?: snapshotMetrics
             }
+            val metricsReady = summary != null || dataReady
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    V25MetricTile("الإيرادات المحصلة", if (dataReady) v25Money(metrics.revenue) else "—",
-                        if (dataReady && metrics.delivered > 0) "من ${metrics.delivered} أوردر مسلّم ومحصّل"
+                    V25MetricTile("الإيرادات المحصلة", if (metricsReady) v25Money(metrics.revenue) else "—",
+                        if (metricsReady && metrics.delivered > 0) "من ${metrics.delivered} أوردر مسلّم ومحصّل"
                         else "من الأوردرات المسلّمة والمحصّلة",
                         KunColors.Pine, Modifier.weight(1f))
                     V25MetricTile("الربح بعد التكاليف", if (dataReady) v25Money(metrics.profit) else "—",
-                        "قبل مصاريف الإعلانات", if (metrics.profit >= 0) KunColors.Chrome else KunColors.Brick, Modifier.weight(1f))
+                        "للطلبات المؤكدة قبل الإعلانات", if (metrics.profit >= 0) KunColors.Chrome else KunColors.Brick, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    V25MetricTile("نسبة التأكيد", if (dataReady) metrics.confirmRate else "—",
+                    V25MetricTile("نسبة التأكيد", if (metricsReady) metrics.confirmRate else "—",
                         "${metrics.confirmed} من ${metrics.totalOrders} طلب", KunColors.Gold, Modifier.weight(1f))
-                    V25MetricTile("نسبة التسليم", if (dataReady) metrics.deliveryRate else "—",
+                    V25MetricTile("نسبة التسليم", if (metricsReady) metrics.deliveryRate else "—",
                         "${metrics.delivered} من ${metrics.totalOrders} طلب", KunColors.Pine, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    V25MetricTile("متوسط قيمة الطلب", if (dataReady) v25Money(metrics.aov) else "—",
+                    V25MetricTile("متوسط قيمة الطلب", if (metricsReady) v25Money(metrics.aov) else "—",
                         "لكل طلب في الفترة", KunColors.Chrome, Modifier.weight(1f))
-                    V25MetricTile("إجمالي الطلبات", if (dataReady) metrics.totalOrders.toString() else "—",
-                        if (dataReady) "${v25Money(metrics.revenueAll)} إجمالي القيمة" else "—", KunColors.Ink2, Modifier.weight(1f))
+                    V25MetricTile("إجمالي الطلبات", if (metricsReady) metrics.totalOrders.toString() else "—",
+                        if (metricsReady) "${v25Money(metrics.revenueAll)} إجمالي القيمة" else "—", KunColors.Ink2, Modifier.weight(1f))
                 }
             }
         }
@@ -1140,18 +1156,19 @@ internal fun v25SummaryMetrics(summary: MobileSummary, profitFallback: Double): 
 
 /** Headline numbers staff act on, derived only from the authorised orders on the device. */
 internal fun v25HomeMetrics(orders: List<OrderUi>): V25HomeMetrics {
+    val confirmedStates = setOf("confirmed", "preparing", "shipped", "signed", "collected")
     val delivered = orders.count { it.state == "signed" || it.state == "collected" }
-    val confirmed = orders.count {
-        it.state in setOf("confirmed", "preparing", "shipped", "signed", "collected")
-    }
+    val confirmedOrders = orders.filter { it.state in confirmedStates }
+    val confirmed = confirmedOrders.size
     val revenue = orders.filter { it.state == "signed" || it.state == "collected" }.sumOf { it.total }
     val gross = orders.sumOf { it.total }
-    val costs = orders.sumOf { it.productCost + it.shippingCost + it.otherCost }
+    val confirmedGross = confirmedOrders.sumOf { it.total }
+    val confirmedCosts = confirmedOrders.sumOf { it.productCost + it.shippingCost + it.otherCost }
     val size = orders.size
     fun pct(part: Int) = if (size == 0) "—" else String.format(Locale.US, "%.0f%%", part * 100.0 / size)
     return V25HomeMetrics(
         revenue = revenue,
-        profit = gross - costs,
+        profit = confirmedGross - confirmedCosts,
         confirmRate = pct(confirmed),
         deliveryRate = pct(delivered),
         aov = if (size == 0) 0.0 else gross / size,
@@ -1227,7 +1244,7 @@ private fun V25StatusTile(
 }
 
 @Composable
-private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
+private fun V25Orders(snapshot: CommerceSnapshot, currentStore: ScopeInfo, onRefresh: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -1242,6 +1259,8 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
     var pageError by remember { mutableStateOf("") }
     var unsupported by remember { mutableStateOf(false) }
     val dateRevision = MobileDateFilterState.revision
+    val queryKey = "${currentStore.clientId}|${currentStore.storeId}|$appliedQuery|$dateRevision|${filter.serverTab}"
+    var activeQueryKey by remember { mutableStateOf("") }
 
     // One server request per typing pause instead of one per keystroke.
     LaunchedEffect(query) {
@@ -1251,10 +1270,16 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
         appliedQuery = next
     }
 
-    suspend fun loadPage(offset: Int) {
+    suspend fun loadPage(offset: Int, resetOnChange: Boolean = false) {
+        val requestedKey = queryKey
         if (offset == 0) {
-            if (busy) return
+            if (busy && activeQueryKey == requestedKey) return
             busy = true
+            if (resetOnChange || activeQueryKey != requestedKey) {
+                rows = emptyList()
+                loadedOnce = false
+            }
+            activeQueryKey = requestedKey
         } else {
             if (loadingMore || busy) return
             loadingMore = true
@@ -1264,9 +1289,10 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
         val result = withContext(Dispatchers.IO) {
             KunOrdersPageApi.fetch(
                 context, offset = offset, limit = KunOrdersPageApi.PAGE_SIZE,
-                query = appliedQuery, from = from, to = to
+                query = appliedQuery, from = from, to = to, tab = filter.serverTab
             )
         }
+        if (queryKey != requestedKey) return
         busy = false
         loadingMore = false
         loadedOnce = true
@@ -1283,20 +1309,20 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
         pageError = ""
         counts = result.counts
         total = result.total
-        val fresh = result.orders
+        val fresh = result.orders.distinctBy { it.id }
         if (offset == 0) {
-            // Keep loaded pages and scroll position when the head did not change.
-            val headUnchanged = rows.size >= fresh.size && rows.subList(0, fresh.size) == fresh
-            if (!headUnchanged) rows = if (rows.size <= fresh.size) fresh else fresh + rows.drop(fresh.size)
+            val freshIds = fresh.mapTo(HashSet()) { it.id }
+            val merged = if (rows.size <= fresh.size) fresh else fresh + rows.filter { it.id !in freshIds }
+            if (merged != rows) rows = merged
         } else if (fresh.isNotEmpty()) {
-            rows = rows + fresh
+            rows = (rows + fresh).distinctBy { it.id }
         }
     }
 
-    LaunchedEffect(appliedQuery, dateRevision) { loadPage(0) }
+    LaunchedEffect(queryKey) { loadPage(0, resetOnChange = true) }
 
     // Light sync: a 40-order page every 10s instead of the whole state download.
-    ForegroundPolling(appliedQuery to dateRevision, intervalMillis = 10_000L) { loadPage(0) }
+    ForegroundPolling(queryKey, intervalMillis = 10_000L) { loadPage(0) }
 
     val visible = remember(rows, filter, unsupported, snapshot.orders) {
         val source = if (unsupported) snapshot.orders else rows
@@ -1356,8 +1382,19 @@ private fun V25Orders(snapshot: CommerceSnapshot, onRefresh: () -> Unit) {
             visible.isEmpty() && !loadedOnce -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                 LinearProgressIndicator(Modifier.fillMaxWidth(), color = KunColors.Chrome)
             }
-            visible.isEmpty() -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                V25Empty(if (pageError.isNotBlank()) "تعذر تحميل الطلبات" else "لا توجد طلبات مطابقة")
+            visible.isEmpty() -> Column(
+                Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                V25Empty(if (pageError.isNotBlank()) "تعذر تحميل الطلبات" else "لا توجد طلبات مطابقة في الصفحات المحمّلة")
+                if (!unsupported && rows.size < total) {
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(
+                        onClick = { scope.launch { loadPage(rows.size) } },
+                        enabled = !loadingMore
+                    ) { Text(if (loadingMore) "جاري التحميل…" else "تحميل المزيد (${rows.size} من $total)") }
+                }
             }
             else -> LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -1435,7 +1472,7 @@ private fun V25Contacting(onGlobalRefresh: () -> Unit) {
     var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     suspend fun loadBoard() {
-        val result = withContext(Dispatchers.IO) { KunCustomerServiceApi.fetchBoard(context) }
+        val result = withContext(Dispatchers.IO) { KunCustomerServiceApi.fetchBoard(context, state = "contacting") }
         board = result
         loading = false
         tick = System.currentTimeMillis()

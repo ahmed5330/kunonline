@@ -2,11 +2,15 @@ package com.kunonline.callerid
 
 import android.content.Context
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.concurrent.thread
 
 data class SyncResult(val ok: Boolean, val message: String, val customerCount: Int = 0)
 data class StateResult(val ok: Boolean, val message: String, val snapshot: CommerceSnapshot? = null, val changed: Boolean = true, val accessDenied: Boolean = false)
@@ -32,6 +36,11 @@ object KunApi {
     private const val AUTH_PREFS = "kun_auth"
     private const val SESSION_KEY = "session_cookie"
     private const val SELECTED_STORE_KEY = "selected_store"
+
+    @Volatile private var cachedSessionCookie: String? = null
+    @Volatile private var sessionLoaded = false
+    private val _sessionActive = MutableStateFlow(false)
+    val sessionActive: StateFlow<Boolean> = _sessionActive.asStateFlow()
 
     // Platform staff accounts legitimately have clientId=null in /api/me.
     // Android org.json optString can stringify JSONObject.NULL as "null",
@@ -74,6 +83,7 @@ object KunApi {
     private fun request(method: String, path: String, body: String? = null, cookie: String? = null): HttpResult {
         val connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = 10000
             readTimeout = 15000
             setRequestProperty("Accept", "application/json")
@@ -82,13 +92,22 @@ object KunApi {
             if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
             if (body != null) doOutput = true
         }
-        if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val code = connection.responseCode
-        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        val setCookie = connection.getHeaderField("Set-Cookie")?.substringBefore(';')
-        connection.disconnect()
-        return HttpResult(code, text, setCookie)
+        return try {
+            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val allSetCookies = connection.headerFields.entries
+                .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
+                .flatMap { it.value.orEmpty() }
+            val setCookie = allSetCookies
+                .map { it.substringBefore(';').trim() }
+                .firstOrNull { it.startsWith("ko_session=") }
+                ?: connection.getHeaderField("Set-Cookie")?.substringBefore(';')?.trim()
+            HttpResult(code, text, setCookie)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     fun loginAndSync(context: Context, email: String, password: String): SyncResult {
@@ -115,10 +134,16 @@ object KunApi {
             clearScope()
             MobileSyncClient.clear()
             CustomerCache.clear(context)
+            CallActivityStore.clear(context)
             MobileSnapshotCache.clear(context)
-        MobileBoardSnapshotCache.clear(context)
+            MobileBoardSnapshotCache.clear(context)
+            KunCustomerServiceApi.clearAll(context)
+            CsBoardMetrics.clear(context)
             SecureStore.put(context, AUTH_PREFS, SELECTED_STORE_KEY, null)
             SecureStore.put(context, AUTH_PREFS, SESSION_KEY, cookie)
+            cachedSessionCookie = cookie
+            sessionLoaded = true
+            _sessionActive.value = true
             val sync = syncWithCookie(context, cookie)
             // A new or empty store may not be ready for its initial data sync.
             // Keep a verified session instead of misreporting valid credentials as bad.
@@ -283,6 +308,9 @@ object KunApi {
     fun createOrder(context: Context, values: JSONObject): ActionResult =
         scopedWrite(context, "/api/orders", values, "تم تسجيل الأوردر")
 
+    fun createManualJntOrder(context: Context, values: JSONObject): ActionResult =
+        scopedWrite(context, "/api/orders/manual-jnt", values, "تم تسجيل الأوردر")
+
     fun createCustomer(context: Context, values: JSONObject): ActionResult =
         scopedWrite(context, "/api/customers", values, "تمت إضافة العميل")
 
@@ -293,10 +321,13 @@ object KunApi {
         val cookie = session(context) ?: return ActionResult(false, "سجّل الدخول أولاً")
         if (productId.isBlank() || delta == 0.0) return ActionResult(false, "اختر المنتج واكتب كمية غير صفرية")
         return runCatching {
-            val payload = JSONObject().put("delta", delta).put("note", note).toString()
-            val response = request("POST", "/api/products/${enc(productId)}/stock/add", payload, cookie)
+            val scope = resolveScope(cookie, context)
+            val payload = JSONObject().put("delta", delta).put("note", note)
+            if (scope.clientId.isNotBlank()) payload.put("clientId", scope.clientId)
+            if (scope.storeId.isNotBlank()) payload.put("storeId", scope.storeId)
+            val response = request("POST", "/api/products/${enc(productId)}/stock/add", payload.toString(), cookie)
             if (response.code == 401) {
-                clearSession(context)
+                onUnauthorized(context, cookie)
                 return ActionResult(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
             }
             if (response.code !in 200..299) {
@@ -488,10 +519,26 @@ object KunApi {
     fun sessionCookie(context: Context): String? = session(context)
 
     fun logout(context: Context) {
-        OrderNotifications.clearForLogout(context)
-        SyncJobService.cancel(context)
-        clearSession(context)
-        CustomerCache.clear(context)
+        val app = context.applicationContext
+        val oldCookie = session(app)
+        if (!oldCookie.isNullOrBlank()) {
+            // Best-effort server-side session revocation so the signed cookie enters revoked_sessions.
+            thread(name = "kun-server-logout") {
+                runCatching { request("POST", "/api/logout", "{}", oldCookie) }
+            }
+        }
+        OrderAlerts.clearForLogout(app)
+        OrderNotifications.clearForLogout(app)
+        SyncJobService.cancel(app)
+        clearSession(app)
+    }
+
+    /** Centralized 401 teardown called by every API client when the server revokes/expires a session. */
+    fun onUnauthorized(context: Context, failedCookie: String) {
+        val app = context.applicationContext
+        if (failedCookie.isNotBlank() && session(app) == failedCookie) {
+            clearSession(app)
+        }
     }
 
     private fun scopedWrite(context: Context, path: String, values: JSONObject, success: String): ActionResult {
@@ -560,7 +607,7 @@ object KunApi {
                 return StateResult(false, "رد المزامنة لا يحتوي قائمة الطلبات — احتفظنا بالبيانات السابقة، وأعد المحاولة")
             }
             val orders = root.optJSONArray("orders") ?: JSONArray()
-            if (response.changed) CustomerCache.replaceAll(context, orders)
+            if (response.changed) runCatching { CustomerCache.replaceAll(context, orders) }
             val parsed = CommerceParser.parse(root)
             if (response.changed && session(context) == cookie) {
                 // Local persistence must not block the server-authoritative result.
@@ -609,6 +656,10 @@ object KunApi {
         val preferredStore = saved?.optString("storeId").orEmpty()
 
         val me = request("GET", "/api/me", cookie = cookie)
+        if (me.code == 401) {
+            if (context != null) onUnauthorized(context, cookie)
+            return ScopeInfo()
+        }
         if (me.code in 200..299) {
             val data = runCatching { JSONObject(me.body) }.getOrNull()
             // /api/me.id is a user ID, not a client ID for support staff.
@@ -672,20 +723,43 @@ object KunApi {
         return scope
     }
 
-    private fun session(context: Context): String? = SecureStore.get(context, AUTH_PREFS, SESSION_KEY)
+    private fun session(context: Context): String? {
+        if (!sessionLoaded) {
+            synchronized(this) {
+                if (!sessionLoaded) {
+                    cachedSessionCookie = SecureStore.get(context.applicationContext, AUTH_PREFS, SESSION_KEY)
+                    sessionLoaded = true
+                    _sessionActive.value = cachedSessionCookie != null
+                }
+            }
+        }
+        return cachedSessionCookie
+    }
+
+    @Synchronized
     private fun clearSession(context: Context) {
-        // Derived caller data must not remain after session authentication ends.
-        CustomerCache.clear(context)
-        MobileSnapshotCache.clear(context)
-        MobileBoardSnapshotCache.clear(context)
+        val app = context.applicationContext
+        cachedSessionCookie = null
+        sessionLoaded = true
+        _sessionActive.value = false
+        // Derived caller data and background pollers must not survive session termination.
+        CallerOverlay.dismiss()
+        OrderAlertService.stop(app)
+        SyncJobService.cancel(app)
+        CustomerCache.clear(app)
+        CallActivityStore.clear(app)
+        MobileSnapshotCache.clear(app)
+        MobileBoardSnapshotCache.clear(app)
+        KunCustomerServiceApi.clearAll(app)
+        CsBoardMetrics.clear(app)
         clearScope()
         verifiedOptionsCookie = ""
         verifiedOptionsUntil = 0L
         verifiedOptions = emptyList()
         verifiedOptionsCurrent = ScopeInfo()
         MobileSyncClient.clear()
-        SecureStore.put(context, AUTH_PREFS, SELECTED_STORE_KEY, null)
-        SecureStore.put(context, AUTH_PREFS, SESSION_KEY, null)
+        SecureStore.put(app, AUTH_PREFS, SELECTED_STORE_KEY, null)
+        SecureStore.put(app, AUTH_PREFS, SESSION_KEY, null)
     }
     private fun enc(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
 

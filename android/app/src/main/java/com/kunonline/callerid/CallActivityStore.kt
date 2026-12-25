@@ -1,6 +1,8 @@
 package com.kunonline.callerid
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class ActiveCallActivity(
     val orderId: String,
@@ -11,16 +13,17 @@ data class ActiveCallActivity(
 
 object CallActivityStore {
     private const val PREFS = "kun_active_calls_v25"
+    private const val ENCRYPTED_BLOB_KEY = "_enc_calls_v2"
     private const val TTL_MS = 5L * 60L * 1000L
 
+    @Synchronized
     fun mark(context: Context, orderId: String?, phone: String, incoming: Boolean, now: Long = System.currentTimeMillis()) {
         val id = orderId.orEmpty().trim()
         if (id.isBlank()) return
         val cleanPhone = PhoneNormalizer.normalize(phone)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(id, "$now|${if (incoming) 1 else 0}|$cleanPhone")
-            .apply()
+        val current = active(context, now).filterNot { it.orderId == id }.toMutableList()
+        current.add(0, ActiveCallActivity(orderId = id, phone = cleanPhone, incoming = incoming, startedAt = now))
+        persist(context, current.take(40))
     }
 
     /**
@@ -40,30 +43,57 @@ object CallActivityStore {
         return !duplicate
     }
 
+    @Synchronized
     fun active(context: Context, now: Long = System.currentTimeMillis()): List<ActiveCallActivity> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val expired = mutableListOf<String>()
-        val result = prefs.all.mapNotNull { (orderId, rawValue) ->
-            val raw = rawValue as? String ?: return@mapNotNull null
-            val parts = raw.split('|', limit = 3)
-            val startedAt = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-            if (now - startedAt !in 0..TTL_MS) {
-                expired += orderId
-                return@mapNotNull null
+        // Scrub any legacy plaintext call entries written before v2.9.36 encryption.
+        val legacyKeys = prefs.all.keys.filter { it != ENCRYPTED_BLOB_KEY }
+        if (legacyKeys.isNotEmpty()) {
+            prefs.edit().also { ed -> legacyKeys.forEach(ed::remove) }.apply()
+        }
+        val raw = SecureStore.get(context, PREFS, ENCRYPTED_BLOB_KEY) ?: return emptyList()
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val live = mutableListOf<ActiveCallActivity>()
+        var pruned = false
+        for (i in 0 until array.length()) {
+            val row = array.optJSONObject(i) ?: continue
+            val orderId = row.optString("orderId").trim()
+            val startedAt = row.optLong("startedAt", 0L)
+            if (orderId.isBlank() || now - startedAt !in 0..TTL_MS) {
+                pruned = true
+                continue
             }
-            ActiveCallActivity(
+            live += ActiveCallActivity(
                 orderId = orderId,
-                incoming = parts.getOrNull(1) == "1",
-                phone = parts.getOrNull(2).orEmpty(),
+                incoming = row.optBoolean("incoming", false),
+                phone = row.optString("phone"),
                 startedAt = startedAt
             )
-        }.sortedByDescending { it.startedAt }
-        if (expired.isNotEmpty()) {
-            prefs.edit().also { editor -> expired.forEach(editor::remove) }.apply()
         }
-        return result
+        val sorted = live.sortedByDescending { it.startedAt }
+        if (pruned) persist(context, sorted)
+        return sorted
     }
 
+    private fun persist(context: Context, rows: List<ActiveCallActivity>) {
+        if (rows.isEmpty()) {
+            SecureStore.put(context, PREFS, ENCRYPTED_BLOB_KEY, null)
+            return
+        }
+        val array = JSONArray()
+        rows.forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("orderId", item.orderId)
+                    .put("phone", item.phone)
+                    .put("incoming", item.incoming)
+                    .put("startedAt", item.startedAt)
+            )
+        }
+        SecureStore.put(context, PREFS, ENCRYPTED_BLOB_KEY, array.toString())
+    }
+
+    @Synchronized
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }

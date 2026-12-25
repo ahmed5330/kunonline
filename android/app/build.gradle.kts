@@ -23,8 +23,13 @@ android {
         // v2.9.27: compact call card with price, order ref and previous-order count.
         // v2.9.26: server-paged orders screen (/api/orders/page), lighter 10s page sync,
         // single-pass seven-day trend and no duplicate full-state downloads on the orders tab.
-        versionCode = 166
-        versionName = "2.9.35"
+        // v2.9.36: Android security, stability & workflow hardening (reactive session StateFlow,
+        // server-side logout & global 401 teardown, encrypted CallActivityStore, Android 14/15
+        // FGS onTimeout/startForeground safety, private-storage off-UI-thread APK verification,
+        // manual-jnt order creation, mandatory return reason + terminal locks, LazyColumn dedupe,
+        // Accounting IO scope fix, Finance confirmed-only/collectedGross separation & Cairo dates).
+        versionCode = 167
+        versionName = "2.9.36"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

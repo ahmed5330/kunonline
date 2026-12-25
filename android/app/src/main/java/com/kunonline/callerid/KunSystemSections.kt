@@ -819,10 +819,18 @@ private fun NativeFinanceScreen(onBack: () -> Unit) {
             else -> {
                 val overview = data["overview"]?.obj ?: JSONObject()
                 val collected = data["collected"]?.obj ?: JSONObject()
+                val dashboard = data["dashboard"]?.obj ?: JSONObject()
+                val dashFinance = dashboard.optJSONObject("finance") ?: JSONObject()
+                val dashOverview = dashboard.optJSONObject("overview") ?: JSONObject()
                 val entries = data["entries"].rows("entries")
                 val currency = overview.str("currency").ifBlank { collected.str("currency").ifBlank { "EGP" } }
-                val collectedValue = firstNumber(collected, "collectedProfit", "collected", "amount", "total")
+                val collectedGross = firstNumber(collected, "collectedGross", "grossCollected", "collected", "total")
+                    ?: firstNumber(overview, "collectedRevenue")
                     ?: nestedNumber(overview, "sales", "collectedRevenue")
+                val collectedNetProfit = firstNumber(collected, "collectedProfit")
+                val confirmedRevenue = firstNumber(dashFinance, "revenue") ?: firstNumber(dashOverview, "expectedRevenue")
+                val pendingPipeline = firstNumber(dashFinance, "pendingPipelineRevenue") ?: firstNumber(dashOverview, "pendingPipelineRevenue")
+                val netProfit = firstNumber(dashFinance, "netProfit") ?: firstNumber(dashOverview, "netProfit")
                 val netCash = firstNumber(overview, "netCash") ?: nestedNumber(overview, "cash", "netCash")
                 val manualIncome = firstNumber(overview, "manualIncome") ?: nestedNumber(overview, "profit", "otherIncome")
                 val manualExpenses = firstNumber(overview, "manualExpenses") ?: nestedNumber(overview, "costs", "general")
@@ -834,7 +842,15 @@ private fun NativeFinanceScreen(onBack: () -> Unit) {
                 ) {
                     item {
                         NativeMetricRow(listOf(
-                            "المحصل فعليًا" to money(collectedValue, currency),
+                            "إيراد المؤكد فقط" to money(confirmedRevenue, currency),
+                            "صافي الربح" to money(netProfit, currency),
+                            "مبيعات قيد التأكيد" to money(pendingPipeline, currency),
+                            "المحصل فعليًا" to money(collectedGross, currency)
+                        ))
+                    }
+                    item {
+                        NativeMetricRow(listOf(
+                            "صافي الربح المحصّل" to money(collectedNetProfit, currency),
                             "صافي التدفق" to money(netCash, currency),
                             "إيرادات يدوية" to money(manualIncome, currency),
                             "مصروفات يدوية" to money(manualExpenses, currency)
@@ -863,6 +879,7 @@ private fun NativeAccountingScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var data by remember { mutableStateOf<Map<String, NativeSectionResult>>(emptyMap()) }
     var stores by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var fixedStoreId by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     val initialPeriod = remember { AccountingDateFilter.lastDays(30) }
     var fromDate by remember { mutableStateOf(initialPeriod.from) }
@@ -877,15 +894,17 @@ private fun NativeAccountingScreen(onBack: () -> Unit) {
     }
     LaunchedEffect(refresh) {
         loading = true
-        val pair = withContext(Dispatchers.IO) {
+        val triple = withContext(Dispatchers.IO) {
             val accounting = async { NativeSectionsApi.accounting(context, fromDate, toDate) }
             val availableStores = async { NativeSectionsApi.stores(context) }
-            accounting.await() to availableStores.await()
+            val currentScope = async { NativeSectionsApi.scope(context).storeId }
+            Triple(accounting.await(), availableStores.await(), currentScope.await())
         }
-        data = pair.first
-        stores = pair.second.obj?.optJSONArray("stores")?.objects().orEmpty()
+        data = triple.first
+        stores = triple.second.obj?.optJSONArray("stores")?.objects().orEmpty()
+        fixedStoreId = triple.third
         // A missing optional catalog must not blank an otherwise usable accounting screen.
-        error = pair.first["overview"]?.takeUnless { it.ok }?.message.orEmpty()
+        error = triple.first["overview"]?.takeUnless { it.ok }?.message.orEmpty()
         loading = false
     }
 
@@ -893,7 +912,7 @@ private fun NativeAccountingScreen(onBack: () -> Unit) {
         AccountingEntryDialog(
             catalog = data["catalog"]?.obj ?: JSONObject(),
             stores = stores,
-            fixedStoreId = NativeSectionsApi.scope(context).storeId,
+            fixedStoreId = fixedStoreId,
             onDismiss = { showAdd = false },
             onSaved = {
                 showAdd = false
@@ -1006,7 +1025,7 @@ private fun AccountingEntryDialog(
     var category by remember { mutableStateOf(categories.firstOrNull().orEmpty()) }
     var amount by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(methods.firstOrNull().orEmpty()) }
-    var date by remember { mutableStateOf(LocalDate.now().toString()) }
+    var date by remember { mutableStateOf(LocalDate.now(java.time.ZoneId.of("Africa/Cairo")).toString()) }
     var counterparty by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -1386,7 +1405,7 @@ private fun InventoryAdjustDialog(
     var productId by remember { mutableStateOf(products.firstOrNull()?.str("id").orEmpty()) }
     var supplierId by remember { mutableStateOf("") }
     var delta by remember { mutableStateOf("") }
-    var stockDate by remember { mutableStateOf(LocalDate.now().toString()) }
+    var stockDate by remember { mutableStateOf(LocalDate.now(java.time.ZoneId.of("Africa/Cairo")).toString()) }
     var note by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -1458,8 +1477,14 @@ private fun NativeCampaignsScreen(onBack: () -> Unit) {
     fun load() { refresh++ }
     LaunchedEffect(refresh) {
         loading = true
+        error = ""
         val result = withContext(Dispatchers.IO) { NativeSectionsApi.campaigns(context) }
-        if (result.ok) root = result.obj ?: JSONObject() else error = result.message
+        if (result.ok) {
+            root = result.obj ?: JSONObject()
+            error = ""
+        } else {
+            error = result.message
+        }
         loading = false
     }
 
@@ -1648,8 +1673,14 @@ private fun NativeIntegrationsScreen(onBack: () -> Unit) {
     fun load() { refresh++ }
     LaunchedEffect(refresh) {
         loading = true
+        error = ""
         val result = withContext(Dispatchers.IO) { NativeSectionsApi.integrations(context) }
-        if (result.ok) rows = (result.array ?: result.obj?.optJSONArray("providers") ?: JSONArray()).objects() else error = result.message
+        if (result.ok) {
+            rows = (result.array ?: result.obj?.optJSONArray("providers") ?: JSONArray()).objects()
+            error = ""
+        } else {
+            error = result.message
+        }
         loading = false
     }
 

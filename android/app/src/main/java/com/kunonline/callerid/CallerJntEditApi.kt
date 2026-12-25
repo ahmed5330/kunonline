@@ -20,19 +20,24 @@ object CallerJntEditApi {
             val encodedOrderId = URLEncoder.encode(orderId, Charsets.UTF_8.name()).replace("+", "%20")
             val connection = (URL("$BASE_URL/api/caller-jnt/orders/$encodedOrderId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "PATCH"
+                instanceFollowRedirects = false
                 connectTimeout = 10_000
                 readTimeout = 20_000
                 doOutput = true
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("X-Kun-Mobile", "native-android/caller-jnt")
+                setRequestProperty("X-Kun-Mobile", "native-android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Cookie", cookie)
             }
-            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            connection.disconnect()
+            val (code, text) = try {
+                connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                status to stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            } finally {
+                connection.disconnect()
+            }
+            if (code == 401) KunApi.onUnauthorized(context, cookie)
             val root = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
             if (code in 200..299 && root.optBoolean("ok", true)) {
                 CustomerServiceJsonResult(true, "تم حفظ بيانات العميل وعنوان J&T", root)
@@ -60,12 +65,13 @@ object CallerJntEditApi {
             val encoded = URLEncoder.encode(orderId, Charsets.UTF_8.name()).replace("+", "%20")
             val connection = (URL("$BASE_URL/api/orders/$encoded/shipping-jnt").openConnection() as HttpURLConnection).apply {
                 requestMethod = "PATCH"
+                instanceFollowRedirects = false
                 connectTimeout = 10_000
                 readTimeout = 25_000
                 doOutput = true
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("X-Kun-Mobile", "native-android/jnt-shipping")
+                setRequestProperty("X-Kun-Mobile", "native-android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Cookie", cookie)
             }
             val root: JSONObject
@@ -77,6 +83,7 @@ object CallerJntEditApi {
                 val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 root = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
             } finally { connection.disconnect() }
+            if (code == 401) KunApi.onUnauthorized(context, cookie)
             if (code in 200..299 && root.optBoolean("ok"))
                 CustomerServiceJsonResult(true, root.optString("message").ifBlank { "تم تعديل شحن J&T" }, root)
             else

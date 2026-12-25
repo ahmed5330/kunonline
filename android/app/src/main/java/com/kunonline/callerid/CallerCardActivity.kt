@@ -312,14 +312,23 @@ class CallerCardActivity : Activity() {
                 setPadding(dp(3), 0, dp(3), 0)
                 setOnClickListener { click(this) }
             }
-        fun decision(button: Button, orderId: String, target: String) {
+        val decisionButtons = mutableListOf<Button>()
+        fun setDecisionsEnabled(enabled: Boolean) {
+            decisionButtons.forEach { it.isEnabled = enabled }
+        }
+        fun decision(orderId: String, target: String) {
+            if (decisionButtons.any { !it.isEnabled }) return
             if (target == "cancelled") {
                 showCancelReason(orderId, customer.clientId)
                 return
             }
-            button.isEnabled = false
+            setDecisionsEnabled(false)
             thread(name = "kun-fallback-call-decision") {
-                val result = KunCustomerServiceApi.updateState(this, orderId, target, selectedClientId = customer.clientId)
+                val result = KunCustomerServiceApi.updateState(
+                    this, orderId, target,
+                    selectedClientId = customer.clientId,
+                    selectedStoreId = customer.storeId
+                )
                 runOnUiThread {
                     Toast.makeText(this, if (result.ok) {
                         when (target) {
@@ -328,21 +337,23 @@ class CallerCardActivity : Activity() {
                             else -> "تم نقل الأوردر إلى العميل لا يرد"
                         }
                     } else result.message, Toast.LENGTH_LONG).show()
-                    if (result.ok) finish() else button.isEnabled = true
+                    if (result.ok) finish() else setDecisionsEnabled(true)
                 }
             }
         }
-        if (!locked) {
+        val canQuickDecide = customer.status.orEmpty().lowercase() !in setOf("shipped", "signed", "collected", "cancelled", "returned")
+        if (!locked && canQuickDecide) {
             customer.orderId?.takeIf { it.isNotBlank() }?.let { orderId ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER
                 }
                 val buttons = listOf(
-                    action("العميل\nلا يرد", 0xFFB45309.toInt(), Color.WHITE) { decision(it, orderId, "no_answer") },
-                    action("تم\nالتأكيد", pine, Color.WHITE) { decision(it, orderId, "confirmed") },
-                    action("العميل\nلغى", 0xFFAE3446.toInt(), Color.WHITE) { decision(it, orderId, "cancelled") }
+                    action("العميل\nلا يرد", 0xFFB45309.toInt(), Color.WHITE) { decision(orderId, "no_answer") },
+                    action("تم\nالتأكيد", pine, Color.WHITE) { decision(orderId, "confirmed") },
+                    action("العميل\nلغى", 0xFFAE3446.toInt(), Color.WHITE) { decision(orderId, "cancelled") }
                 )
+                decisionButtons += buttons
                 buttons.forEach { row.addView(it, LinearLayout.LayoutParams(0, dp(54), 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
                 actions.addView(row)
             }

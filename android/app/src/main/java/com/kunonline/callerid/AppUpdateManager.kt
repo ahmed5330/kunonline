@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -51,9 +52,20 @@ object AppUpdateManager {
     private const val KEY_INSTALL_LAUNCHED_AT = "install_launched_at"
     private const val KEY_INSTALL_LAUNCHED_CODE = "install_launched_code"
     private const val APK_NAME = "Kun-Online-Mobile-update.apk"
+    private const val PRIVATE_UPDATES_DIR = "updates"
     private const val INSTALL_RELAUNCH_COOLDOWN_MS = 120_000L
 
     private val monitoredDownloads = ConcurrentHashMap.newKeySet<Long>()
+    private val verifyingDownloads = ConcurrentHashMap.newKeySet<Long>()
+
+    private fun isAllowedUpdateUrl(raw: String): Boolean {
+        val parsed = runCatching { URL(raw) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", true)) return false
+        val host = parsed.host.lowercase()
+        if (host !in ALLOWED_UPDATE_HOSTS) return false
+        if (host == "github.com" && !parsed.path.startsWith("/ahmed5330/kunonline/releases/")) return false
+        return true
+    }
 
     private data class UpdateInfo(
         val versionCode: Long,
@@ -65,10 +77,12 @@ object AppUpdateManager {
     )
 
     fun checkForUpdate(activity: Activity) {
+        val app = activity.applicationContext
+        val activityRef = WeakReference(activity)
         Thread {
             runCatching {
-                val currentCode = installedVersionCode(activity)
-                val currentName = installedVersionName(activity)
+                val currentCode = installedVersionCode(app)
+                val currentName = installedVersionName(app)
                 val connection = (URL(UPDATE_FEED).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8_000
@@ -77,29 +91,34 @@ object AppUpdateManager {
                     setRequestProperty("Cache-Control", "no-cache")
                     setRequestProperty("X-Kun-Mobile", "native-android/$currentName")
                 }
-                val code = connection.responseCode
-                val body = (if (code in 200..299) connection.inputStream else connection.errorStream)
-                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                connection.disconnect()
+                val (code, body) = try {
+                    val status = connection.responseCode
+                    val text = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    status to text
+                } finally {
+                    connection.disconnect()
+                }
                 if (code !in 200..299) return@runCatching
 
                 val root = JSONObject(body)
                 val latestCode = root.optLong("versionCode", currentCode)
                 if (latestCode <= currentCode) {
-                    clearFinishedUpdate(activity, currentCode)
+                    clearFinishedUpdate(app, currentCode)
                     return@runCatching
                 }
 
                 val latestName = root.optString("versionName").ifBlank { latestCode.toString() }
                 val rawApkUrl = root.optString("apkUrl").ifBlank { FALLBACK_APK }
-                val parsedApk = runCatching { URL(rawApkUrl) }.getOrNull()
-                val apkUrl = if (parsedApk != null && parsedApk.protocol.equals("https", true) && ALLOWED_UPDATE_HOSTS.contains(parsedApk.host.lowercase())) rawApkUrl else FALLBACK_APK
+                val apkUrl = if (isAllowedUpdateUrl(rawApkUrl)) rawApkUrl else FALLBACK_APK
                 val sha256 = root.optString("sha256")
                     .trim()
                     .lowercase()
                     .removePrefix("sha256:")
                     .takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
                     .orEmpty()
+                // Refuse to auto-update without a valid SHA-256 digest from the signed manifest.
+                if (sha256.isBlank()) return@runCatching
                 val required = root.optBoolean("required", false)
                 val notesArray = root.optJSONArray("notes")
                 val notes = buildString {
@@ -112,9 +131,10 @@ object AppUpdateManager {
                 }.trim()
 
                 val update = UpdateInfo(latestCode, latestName, apkUrl, sha256, required, notes)
-                activity.runOnUiThread {
-                    if (!activity.isFinishing && !activity.isDestroyed) {
-                        startOrResumeAutomaticUpdate(activity, update)
+                val targetActivity = activityRef.get() ?: return@runCatching
+                targetActivity.runOnUiThread {
+                    if (!targetActivity.isFinishing && !targetActivity.isDestroyed) {
+                        startOrResumeAutomaticUpdate(targetActivity, update)
                     }
                 }
             }.onFailure {
@@ -138,9 +158,7 @@ object AppUpdateManager {
 
         val downloadId = prefs.getLong(KEY_DOWNLOAD_ID, -1L)
         if (downloadId > 0) {
-            if (!installIfReady(activity, downloadId)) {
-                monitorDownload(activity, downloadId)
-            }
+            verifyAndInstallAsync(activity, downloadId)
         }
     }
 
@@ -159,9 +177,7 @@ object AppUpdateManager {
         editor.apply()
 
         if (existingId > 0 && existingTarget == update.versionCode) {
-            if (!installIfReady(activity, existingId)) {
-                monitorDownload(activity, existingId)
-            }
+            verifyAndInstallAsync(activity, existingId)
             return
         }
 
@@ -194,12 +210,16 @@ object AppUpdateManager {
     }
 
     private fun openUnknownSourcesSettings(activity: Activity) {
-        activity.startActivity(
-            Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${activity.packageName}")
+        runCatching {
+            activity.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}")
+                )
             )
-        )
+        }.onFailure {
+            Toast.makeText(activity, "افتح إعدادات الهاتف واسمح بالتثبيت من هذا التطبيق.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun canInstallPackages(context: Context): Boolean =
@@ -242,7 +262,10 @@ object AppUpdateManager {
             .setAllowedOverRoaming(true)
             .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, APK_NAME)
 
-        val id = downloads.enqueue(request)
+        val id = runCatching { downloads.enqueue(request) }.getOrElse {
+            Toast.makeText(activity, "تعذر بدء تنزيل التحديث (مدير التنزيلات غير متاح).", Toast.LENGTH_LONG).show()
+            return
+        }
         val editor = prefs.edit()
             .putLong(KEY_DOWNLOAD_ID, id)
             .putLong(KEY_TARGET_CODE, targetCode)
@@ -259,26 +282,26 @@ object AppUpdateManager {
 
     private fun monitorDownload(activity: Activity, downloadId: Long) {
         if (!monitoredDownloads.add(downloadId)) return
+        val app = activity.applicationContext
+        val activityRef = WeakReference(activity)
         Thread {
             try {
-                val downloads = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val downloads = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 repeat(1800) {
+                    val host = activityRef.get()
+                    if (host == null || host.isFinishing || host.isDestroyed) return@Thread
                     val state = queryDownload(downloads, downloadId)
                     when (state?.first) {
                         DownloadManager.STATUS_SUCCESSFUL -> {
-                            activity.runOnUiThread {
-                                if (!activity.isFinishing && !activity.isDestroyed) {
-                                    installIfReady(activity, downloadId)
-                                }
-                            }
+                            verifyAndInstallAsync(host, downloadId)
                             return@Thread
                         }
                         DownloadManager.STATUS_FAILED -> {
-                            clearDownloadId(activity, downloadId)
-                            activity.runOnUiThread {
-                                if (!activity.isFinishing && !activity.isDestroyed) {
+                            clearDownloadId(app, downloadId)
+                            host.runOnUiThread {
+                                if (!host.isFinishing && !host.isDestroyed) {
                                     Toast.makeText(
-                                        activity,
+                                        host,
                                         "تعذر تنزيل تحديث كن أونلاين (رمز ${state.second}). سيُعاد المحاولة عند فتح التطبيق.",
                                         Toast.LENGTH_LONG
                                     ).show()
@@ -297,6 +320,109 @@ object AppUpdateManager {
         }.start()
     }
 
+    /** Runs SHA-256, APK signing checks, and private-storage copy off the UI thread to prevent ANRs & TOCTOU. */
+    private fun verifyAndInstallAsync(activity: Activity, downloadId: Long) {
+        if (!verifyingDownloads.add(downloadId)) return
+        val app = activity.applicationContext
+        val activityRef = WeakReference(activity)
+        Thread {
+            try {
+                val downloads = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val state = queryDownload(downloads, downloadId)
+                if (state == null || state.first == DownloadManager.STATUS_FAILED) {
+                    clearDownloadId(app, downloadId)
+                    return@Thread
+                }
+                if (state.first != DownloadManager.STATUS_SUCCESSFUL) {
+                    activityRef.get()?.let { host ->
+                        if (!host.isFinishing && !host.isDestroyed) monitorDownload(host, downloadId)
+                    }
+                    return@Thread
+                }
+
+                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val targetCode = prefs.getLong(KEY_TARGET_CODE, -1L)
+                val currentCode = installedVersionCode(app)
+                if (targetCode > 0 && currentCode >= targetCode) {
+                    clearFinishedUpdate(app, currentCode)
+                    return@Thread
+                }
+
+                val dir = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return@Thread
+                val downloadedFile = File(dir, APK_NAME)
+                val expectedSha = prefs.getString(KEY_EXPECTED_SHA256, "").orEmpty()
+                if (expectedSha.isBlank() || !downloadedFile.exists() || !sha256(downloadedFile).equals(expectedSha, ignoreCase = true)) {
+                    activityRef.get()?.runOnUiThread {
+                        val host = activityRef.get()
+                        if (host != null && !host.isFinishing && !host.isDestroyed) {
+                            retryInvalidDownloadOnce(host, downloadedFile)
+                        }
+                    }
+                    return@Thread
+                }
+
+                // Copy into app-private internal storage and re-verify before handing to PackageInstaller (closes external-storage TOCTOU).
+                val privateDir = File(app.filesDir, PRIVATE_UPDATES_DIR).apply { mkdirs() }
+                val privateFile = File(privateDir, APK_NAME)
+                val copied = runCatching {
+                    downloadedFile.copyTo(privateFile, overwrite = true)
+                    sha256(privateFile).equals(expectedSha, ignoreCase = true) &&
+                        isValidApk(app, privateFile, targetCode, currentCode)
+                }.getOrDefault(false)
+                if (!copied) {
+                    privateFile.delete()
+                    activityRef.get()?.runOnUiThread {
+                        val host = activityRef.get()
+                        if (host != null && !host.isFinishing && !host.isDestroyed) {
+                            retryInvalidDownloadOnce(host, downloadedFile)
+                        }
+                    }
+                    return@Thread
+                }
+
+                val launchedCode = prefs.getLong(KEY_INSTALL_LAUNCHED_CODE, -1L)
+                val launchedAt = prefs.getLong(KEY_INSTALL_LAUNCHED_AT, 0L)
+                val now = System.currentTimeMillis()
+                if (
+                    targetCode > 0 && launchedCode == targetCode && launchedAt > 0L &&
+                    now - launchedAt in 0 until INSTALL_RELAUNCH_COOLDOWN_MS
+                ) {
+                    return@Thread
+                }
+
+                prefs.edit()
+                    .putLong(KEY_INSTALL_LAUNCHED_CODE, targetCode)
+                    .putLong(KEY_INSTALL_LAUNCHED_AT, now)
+                    .apply()
+
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", privateFile)
+                val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+
+                val host = activityRef.get() ?: return@Thread
+                host.runOnUiThread {
+                    if (host.isFinishing || host.isDestroyed) return@runOnUiThread
+                    try {
+                        host.startActivity(installIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        val fallback = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { host.startActivity(fallback) }
+                            .onFailure { clearInstallLaunchGuard(app) }
+                    } catch (_: Throwable) {
+                        clearInstallLaunchGuard(app)
+                    }
+                }
+            } finally {
+                verifyingDownloads.remove(downloadId)
+            }
+        }.start()
+    }
+
     private fun queryDownload(downloads: DownloadManager, downloadId: Long): Pair<Int, Int>? {
         val cursor = downloads.query(DownloadManager.Query().setFilterById(downloadId)) ?: return null
         cursor.use {
@@ -307,87 +433,18 @@ object AppUpdateManager {
         }
     }
 
-    /** Returns true when the completed download has already been handled. */
-    private fun installIfReady(activity: Activity, downloadId: Long): Boolean {
-        val downloads = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val state = queryDownload(downloads, downloadId) ?: return false
-        if (state.first == DownloadManager.STATUS_FAILED) {
-            clearDownloadId(activity, downloadId)
-            return true
-        }
-        if (state.first != DownloadManager.STATUS_SUCCESSFUL) return false
-
-        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val targetCode = prefs.getLong(KEY_TARGET_CODE, -1L)
-        val currentCode = installedVersionCode(activity)
-        if (targetCode > 0 && currentCode >= targetCode) {
-            clearFinishedUpdate(activity, currentCode)
-            return true
-        }
-
-        val dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
-        val file = File(dir, APK_NAME)
-        if (!isValidApk(activity, file, targetCode, currentCode)) {
-            retryInvalidDownloadOnce(activity, file)
-            return true
-        }
-
-        val expectedSha = prefs.getString(KEY_EXPECTED_SHA256, "").orEmpty()
-        if (expectedSha.isNotBlank() && !sha256(file).equals(expectedSha, ignoreCase = true)) {
-            retryInvalidDownloadOnce(activity, file)
-            return true
-        }
-
-        val launchedCode = prefs.getLong(KEY_INSTALL_LAUNCHED_CODE, -1L)
-        val launchedAt = prefs.getLong(KEY_INSTALL_LAUNCHED_AT, 0L)
-        val now = System.currentTimeMillis()
-        if (
-            targetCode > 0 && launchedCode == targetCode && launchedAt > 0L &&
-            now - launchedAt in 0 until INSTALL_RELAUNCH_COOLDOWN_MS
-        ) {
-            return true
-        }
-
-        prefs.edit()
-            .putLong(KEY_INSTALL_LAUNCHED_CODE, targetCode)
-            .putLong(KEY_INSTALL_LAUNCHED_AT, now)
-            .apply()
-
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
-        val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-            data = uri
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-
-        return try {
-            activity.startActivity(installIntent)
-            true
-        } catch (_: ActivityNotFoundException) {
-            val fallback = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            runCatching { activity.startActivity(fallback) }
-                .onFailure { clearInstallLaunchGuard(activity) }
-                .isSuccess
-        } catch (_: Throwable) {
-            clearInstallLaunchGuard(activity)
-            false
-        }
-    }
-
-    private fun isValidApk(activity: Activity, file: File, targetCode: Long, currentCode: Long): Boolean {
+    private fun isValidApk(context: Context, file: File, targetCode: Long, currentCode: Long): Boolean {
         if (!file.exists() || file.length() < 1_000_000L) return false
         val hasManifest = runCatching {
             ZipFile(file).use { it.getEntry("AndroidManifest.xml") != null }
         }.getOrDefault(false)
         if (!hasManifest) return false
 
-        val archiveInfo = activity.packageManager.getPackageArchiveInfo(
+        val archiveInfo = context.packageManager.getPackageArchiveInfo(
             file.absolutePath,
             PackageManager.GET_SIGNING_CERTIFICATES
         ) ?: return false
-        if (archiveInfo.packageName != activity.packageName) return false
+        if (archiveInfo.packageName != context.packageName) return false
 
         val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) archiveInfo.longVersionCode
         else {
@@ -397,13 +454,13 @@ object AppUpdateManager {
         if (targetCode > 0 && archiveCode != targetCode) return false
         if (archiveCode <= currentCode) return false
 
-        val installedInfo = activity.packageManager.getPackageInfo(
-            activity.packageName,
+        val installedInfo = context.packageManager.getPackageInfo(
+            context.packageName,
             PackageManager.GET_SIGNING_CERTIFICATES
         )
         val installedSigners = signingDigests(installedInfo)
         val archiveSigners = signingDigests(archiveInfo)
-        if (installedSigners.isNotEmpty() && archiveSigners.isNotEmpty() && installedSigners.intersect(archiveSigners).isEmpty()) {
+        if (installedSigners.isEmpty() || archiveSigners.isEmpty() || installedSigners.intersect(archiveSigners).isEmpty()) {
             return false
         }
         return true
@@ -460,22 +517,22 @@ object AppUpdateManager {
             .joinToString("") { "%02x".format(it) }
     }
 
-    private fun clearInstallLaunchGuard(activity: Activity) {
-        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+    private fun clearInstallLaunchGuard(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(KEY_INSTALL_LAUNCHED_AT)
             .remove(KEY_INSTALL_LAUNCHED_CODE)
             .apply()
     }
 
-    private fun clearDownloadId(activity: Activity, downloadId: Long) {
-        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun clearDownloadId(context: Context, downloadId: Long) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getLong(KEY_DOWNLOAD_ID, -1L) == downloadId) {
             prefs.edit().remove(KEY_DOWNLOAD_ID).apply()
         }
     }
 
-    private fun clearFinishedUpdate(activity: Activity, currentCode: Long) {
-        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun clearFinishedUpdate(context: Context, currentCode: Long) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val target = prefs.getLong(KEY_TARGET_CODE, -1L)
         if (target > 0 && target <= currentCode) {
             prefs.edit()
@@ -489,9 +546,10 @@ object AppUpdateManager {
                 .remove(KEY_INSTALL_LAUNCHED_AT)
                 .remove(KEY_INSTALL_LAUNCHED_CODE)
                 .apply()
-            activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let {
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let {
                 File(it, APK_NAME).delete()
             }
+            File(File(context.filesDir, PRIVATE_UPDATES_DIR), APK_NAME).delete()
         }
     }
 }

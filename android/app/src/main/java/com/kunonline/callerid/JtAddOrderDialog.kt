@@ -138,9 +138,11 @@ fun JntAddOrderDialog(
     var provincePicker by remember { mutableStateOf(false) }
     var cityPicker by remember { mutableStateOf(false) }
     var areaPicker by remember { mutableStateOf(false) }
+    var addressReloadKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(addressReloadKey) {
         loadingAddresses = true
+        addressError = ""
         runCatching { JntAddressRepository.manifest() }
             .onSuccess { manifest = it }
             .onFailure { addressError = "تعذر تحميل محافظات J&T. تأكد من الإنترنت وحاول مرة أخرى." }
@@ -190,7 +192,18 @@ fun JntAddOrderDialog(
                     Spacer(Modifier.height(2.dp))
                     Text("عنوان العميل", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     if (loadingAddresses) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (addressError.isNotBlank()) Text(addressError, color = MaterialTheme.colorScheme.error)
+                    if (addressError.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(addressError, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { addressReloadKey++ }, enabled = !loadingAddresses) {
+                                Text("إعادة المحاولة")
+                            }
+                        }
+                    }
 
                     JntChoiceField(
                         label = "المحافظة *",
@@ -272,7 +285,7 @@ fun JntAddOrderDialog(
                         saving = true
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
-                                KunApi.createOrder(
+                                KunApi.createManualJntOrder(
                                     context,
                                     buildManualOrderPayload(
                                         customerName = customerName,

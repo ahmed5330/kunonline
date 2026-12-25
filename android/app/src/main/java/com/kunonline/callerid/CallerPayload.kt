@@ -29,7 +29,7 @@ internal object CallerPayload {
         val id = value.optString("orderId")
         val clientId = value.optString("clientId")
         val storeId = value.optString("storeId")
-        if (phone.isBlank() || id.isBlank() || clientId.isBlank() || storeId.isBlank()) return null
+        if (phone.isBlank() || id.isBlank() || clientId.isBlank()) return null
         CallerCustomer(
             name = value.optString("name"),
             phone = phone,

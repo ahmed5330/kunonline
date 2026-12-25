@@ -6,6 +6,9 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
 
 data class CsStoreUi(
     val id: String,
@@ -97,20 +100,24 @@ object KunCustomerServiceApi {
     private fun request(method: String, path: String, cookie: String, body: JSONObject? = null): HttpResult {
         val connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = 10000
             readTimeout = 20000
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("X-Kun-Mobile", "native-android/2.6.7")
+            setRequestProperty("X-Kun-Mobile", "native-android/${BuildConfig.VERSION_NAME}")
             setRequestProperty("Cookie", cookie)
             if (body != null) doOutput = true
         }
-        if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val code = connection.responseCode
-        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        connection.disconnect()
-        return HttpResult(code, text)
+        return try {
+            if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            HttpResult(code, text)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun cookie(context: Context): String? = KunApi.sessionCookie(context)
@@ -124,10 +131,23 @@ object KunCustomerServiceApi {
         return root.optString("error").ifBlank { root.optString("message") }.ifBlank { fallback }
     }
 
-    private fun authFailure(context: Context, result: HttpResult, fallback: String): CustomerServiceJsonResult {
-        if (result.code == 401) return CustomerServiceJsonResult(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
+    private fun authFailure(context: Context, cookie: String, result: HttpResult, fallback: String): CustomerServiceJsonResult {
+        if (result.code == 401) {
+            KunApi.onUnauthorized(context, cookie)
+            return CustomerServiceJsonResult(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
+        }
         return CustomerServiceJsonResult(false, errorMessage(result, fallback))
     }
+
+    fun clearAll(context: Context) {
+        boardCacheKey = ""
+        boardCacheRevision = -1
+        boardCache = null
+        resetLiveCursor(context)
+    }
+
+    private fun boardScopeCacheKey(session: String, clientId: String, storeId: String, state: String): String =
+        "$session|$clientId|$storeId|$state"
 
     private fun resolveClientId(context: Context, cookie: String): String = KunApi.resolveScope(cookie, context).clientId
 
@@ -199,14 +219,10 @@ object KunCustomerServiceApi {
         val selected = if (storeId.isNotBlank()) storeId else verified.current.storeId
         val client = verified.current.clientId
         if (client.isBlank()) return null
-        val path = buildString {
-            append("/api/customer-service?clientId=${enc(client)}")
-            if (selected.isNotBlank()) append("&storeId=${enc(selected)}")
-            append("&state=${enc(state)}")
-        }
+        val expectedKey = boardScopeCacheKey(session, client, selected, state)
         val cached = boardCache
         return cached?.takeIf {
-            it.ok && boardCacheKey == session + "|" + path &&
+            it.ok && boardCacheKey == expectedKey &&
                 boardCacheRevision == MobileDateFilterState.revision &&
                 it.clientId == client
         }
@@ -235,28 +251,33 @@ object KunCustomerServiceApi {
                 append("&view=cards&limit=$limit&offset=$offset")
             }
             val synced = MobileSyncClient.fetch(cookie, path)
-            val response = HttpResult(synced.code, synced.body.toString())
             if (KunApi.sessionCookie(context) != cookie) return CustomerServiceBoardResult(false, "تغيّرت جلسة الحساب")
-            if (response.code == 401 || response.code == 403) {
+            if (synced.code == 401) {
+                KunApi.onUnauthorized(context, cookie)
+                return CustomerServiceBoardResult(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
+            }
+            if (synced.code == 403) {
                 MobileBoardSnapshotCache.clear(context)
             }
-            if (response.code == 401) return CustomerServiceBoardResult(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
-            if (response.code !in 200..299) return CustomerServiceBoardResult(false, errorMessage(response, "تعذر تحميل خدمة العملاء"))
-            val key = cookie + "|" + path
+            if (synced.code !in 200..299) {
+                val err = synced.body.optString("error").ifBlank { synced.body.optString("message") }
+                return CustomerServiceBoardResult(false, err.ifBlank { "تعذر تحميل خدمة العملاء" })
+            }
+            val key = boardScopeCacheKey(cookie, clientId, selected, state)
             val revision = MobileDateFilterState.revision
-            if (!synced.changed && boardCacheKey == key && boardCacheRevision == revision && boardCache != null) {
+            if (offset == 0 && !synced.changed && boardCacheKey == key && boardCacheRevision == revision && boardCache != null) {
                 return requireNotNull(boardCache)
             }
-            val root = json(response)
+            val root = synced.body
             val parsedBoard = parseBoardRoot(root, clientId)
             if (synced.changed && parsedBoard.clientId == clientId) {
-                // Every page is kept, not just the first one: the queue the agent paged through is
-                // what has to still be there the next time the app opens.
                 MobileBoardSnapshotCache.save(context, cookie, clientId, selected, state, root)
             }
-            boardCacheKey = key
-            boardCacheRevision = revision
-            boardCache = parsedBoard
+            if (offset == 0) {
+                boardCacheKey = key
+                boardCacheRevision = revision
+                boardCache = parsedBoard
+            }
             parsedBoard
         }.getOrElse { CustomerServiceBoardResult(false, "تعذر الاتصال بخدمة العملاء") }
     }
@@ -287,7 +308,8 @@ object KunCustomerServiceApi {
                 return false
             }
         if (synced.code !in 200..299) {
-            if (synced.code == 401 || synced.code == 403) MobileBoardSnapshotCache.clear(context)
+            if (synced.code == 401) KunApi.onUnauthorized(context, cookie)
+            else if (synced.code == 403) MobileBoardSnapshotCache.clear(context)
             CsBoardMetrics.recordBackground(context, false, System.currentTimeMillis() - started)
             return false
         }
@@ -321,13 +343,24 @@ object KunCustomerServiceApi {
         val scope = KunApi.resolveScope(cookie, context)
         if (scope.clientId.isBlank()) return emptyList()
         val prefs = context.getSharedPreferences(LIVE_PREFS, Context.MODE_PRIVATE)
-        val session = Integer.toHexString((cookie + scope.clientId).hashCode())
+        val session = MessageDigest.getInstance("SHA-256")
+            .digest("$cookie|${scope.clientId}|${scope.storeId}".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(20)
         val after = prefs.getString("after_$session", null)
         val path = if (after == null) "/api/mobile/order-alerts" else
             "/api/mobile/order-alerts?after=${enc(after)}&afterId=" +
                 enc(prefs.getString("id_$session", "").orEmpty())
-        val response = request("GET", path, cookie)
-        if (response.code !in 200..299) return emptyList()
+        val response = runCatching { request("GET", path, cookie) }.getOrNull() ?: return emptyList()
+        if (response.code == 401) {
+            KunApi.onUnauthorized(context, cookie)
+            return emptyList()
+        }
+        if (response.code == 400) {
+            prefs.edit().remove("after_$session").remove("id_$session").apply()
+            return emptyList()
+        }
+        if (response.code !in 200..299 || KunApi.sessionCookie(context) != cookie) return emptyList()
         val root = json(response)
         if (!root.optBoolean("ok")) return emptyList()
         val nextAfter = root.optString("nextAfter")
@@ -351,30 +384,45 @@ object KunCustomerServiceApi {
         context.getSharedPreferences(LIVE_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    fun fetchHistory(context: Context, orderId: String): CustomerServiceJsonResult = withClient(context) { cookie, clientId ->        val response = request("GET", "/api/customer-service/orders/${enc(orderId)}/history?clientId=${enc(clientId)}", cookie)
-        if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر تحميل سجل الأوردر")
+    fun fetchHistory(context: Context, orderId: String, selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult = withClient(context, selectedClientId) { cookie, clientId ->
+        val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+        val response = request("GET", "/api/customer-service/orders/${enc(orderId)}/history?clientId=${enc(clientId)}$storeParam", cookie)
+        if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر تحميل سجل الأوردر")
         CustomerServiceJsonResult(true, "تم تحميل السجل", json(response))
     }
 
-    fun updateState(context: Context, orderId: String, state: String, deferUntil: String = "", stockBatchId: String = "", cancelReason: String = "", selectedClientId: String = ""): CustomerServiceJsonResult =
+    fun updateState(
+        context: Context,
+        orderId: String,
+        state: String,
+        deferUntil: String = "",
+        stockBatchId: String = "",
+        cancelReason: String = "",
+        selectedClientId: String = "",
+        returnType: String = "full",
+        selectedStoreId: String = ""
+    ): CustomerServiceJsonResult =
         withClient(context, selectedClientId) { cookie, clientId ->
             if (state == "shipped") return@withClient CustomerServiceJsonResult(false, "إرسال الطلب للشحن يتطلب إنشاء بوليصة J&T الرسمية. استخدم زر إرسال إلى J&T.")
-            if (state == "cancelled" && cancelReason.isBlank()) return@withClient CustomerServiceJsonResult(false, "اكتب سبب إلغاء الطلب أولًا")
+            val trimmedReason = cancelReason.trim()
+            if ((state == "cancelled" || state == "returned") && trimmedReason.length < 2) {
+                val msg = if (state == "returned") "اكتب سبب المرتجع أولًا (حرفين على الأقل)" else "اكتب سبب إلغاء الطلب أولًا (حرفين على الأقل)"
+                return@withClient CustomerServiceJsonResult(false, msg)
+            }
             val payload = JSONObject().put("clientId", clientId).put("state", state)
-            if (state == "cancelled") {
-                val reason = cancelReason.trim()
-                // Old Preview outcome middleware reads reason/outcomeReason; the
-                // native Customer Service endpoint historically used cancelReason.
-                // Send the same explicit staff reason to either backend version.
-                payload.put("cancelReason", reason)
-                    .put("reason", reason)
-                    .put("outcomeReason", reason)
+            if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
+            if (state == "cancelled" || state == "returned") {
+                payload.put("reason", trimmedReason)
+                    .put("outcomeReason", trimmedReason)
                     .put("sourceSection", "customer-service")
+                if (state == "cancelled") payload.put("cancelReason", trimmedReason)
+                if (state == "returned") payload.put("returnType", returnType.ifBlank { "full" })
             }
             if (deferUntil.isNotBlank()) payload.put("deferUntil", deferUntil)
             if (stockBatchId.isNotBlank()) payload.put("stockBatchId", stockBatchId)
-            val response = request("PATCH", "/api/customer-service/orders/${enc(orderId)}/state?clientId=${enc(clientId)}", cookie, payload)
-            if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر تغيير حالة الأوردر")
+            val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+            val response = request("PATCH", "/api/customer-service/orders/${enc(orderId)}/state?clientId=${enc(clientId)}$storeParam", cookie, payload)
+            if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر تغيير حالة الأوردر")
             CustomerServiceJsonResult(true, "تم تحديث حالة الأوردر", json(response))
         }
 
@@ -395,47 +443,58 @@ object KunCustomerServiceApi {
         return CustomerServiceJsonResult(true, "تم إرسال الطلب إلى J&T ونقله إلى جاري الشحن", result)
     }
 
-    fun addNote(context: Context, orderId: String, note: String, selectedClientId: String = ""): CustomerServiceJsonResult = withClient(context, selectedClientId) { cookie, clientId ->
+    fun addNote(context: Context, orderId: String, note: String, selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult = withClient(context, selectedClientId) { cookie, clientId ->
         val payload = JSONObject().put("clientId", clientId).put("note", note)
-        val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/notes?clientId=${enc(clientId)}", cookie, payload)
-        if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر إضافة الملاحظة")
+        if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
+        val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+        val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/notes?clientId=${enc(clientId)}$storeParam", cookie, payload)
+        if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر إضافة الملاحظة")
         CustomerServiceJsonResult(true, "تمت إضافة الملاحظة", json(response))
     }
 
-    fun claimContact(context: Context, orderId: String, selectedClientId: String = ""): CustomerServiceJsonResult =
+    fun claimContact(context: Context, orderId: String, selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult =
         withClient(context, selectedClientId) { cookie, clientId ->
             val payload = JSONObject().put("clientId", clientId)
-            val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/claim-contact?clientId=${enc(clientId)}", cookie, payload)
-            if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر نقل الأوردر إلى جاري التواصل")
+            if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
+            val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+            val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/claim-contact?clientId=${enc(clientId)}$storeParam", cookie, payload)
+            if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر نقل الأوردر إلى جاري التواصل")
             CustomerServiceJsonResult(true, "الأوردر في جاري التواصل حتى يتم التأكيد أو اختيار العميل لا يرد", json(response))
         }
 
-    fun logContact(context: Context, orderId: String, channel: String = "phone", intent: String = "contact", direction: String = "", selectedClientId: String = ""): CustomerServiceJsonResult =
+    fun logContact(context: Context, orderId: String, channel: String = "phone", intent: String = "contact", direction: String = "", selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult =
         withClient(context, selectedClientId) { cookie, clientId ->
             val payload = JSONObject().put("clientId", clientId).put("channel", channel).put("intent", intent)
-             .put("direction", direction)
-            val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/contact?clientId=${enc(clientId)}", cookie, payload)
-            if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر تسجيل التواصل")
+                .put("direction", direction)
+            if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
+            val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+            val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/contact?clientId=${enc(clientId)}$storeParam", cookie, payload)
+            if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر تسجيل التواصل")
             CustomerServiceJsonResult(true, "تم تسجيل التواصل", json(response))
         }
 
-    fun saveAwb(context: Context, orderId: String, awb: String): CustomerServiceJsonResult = withClient(context) { cookie, clientId ->
+    fun saveAwb(context: Context, orderId: String, awb: String, selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult = withClient(context, selectedClientId) { cookie, clientId ->
         val payload = JSONObject().put("clientId", clientId).put("awb", awb)
-        val response = request("PATCH", "/api/customer-service/orders/${enc(orderId)}/awb?clientId=${enc(clientId)}", cookie, payload)
-        if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر حفظ رقم البوليصة")
+        if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
+        val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+        val response = request("PATCH", "/api/customer-service/orders/${enc(orderId)}/awb?clientId=${enc(clientId)}$storeParam", cookie, payload)
+        if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر حفظ رقم البوليصة")
         CustomerServiceJsonResult(true, "تم حفظ رقم البوليصة", json(response))
     }
 
-    fun logWhatsapp(context: Context, orderId: String, template: String = "other"): CustomerServiceJsonResult = withClient(context) { cookie, clientId ->
+    fun logWhatsapp(context: Context, orderId: String, template: String = "other", selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult = withClient(context, selectedClientId) { cookie, clientId ->
         val payload = JSONObject().put("clientId", clientId).put("template", template)
-        val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/whatsapp-log?clientId=${enc(clientId)}", cookie, payload)
-        if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر تسجيل واتساب")
+        if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
+        val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+        val response = request("POST", "/api/customer-service/orders/${enc(orderId)}/whatsapp-log?clientId=${enc(clientId)}$storeParam", cookie, payload)
+        if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر تسجيل واتساب")
         CustomerServiceJsonResult(true, "تم تسجيل واتساب", json(response))
     }
 
-    fun deleteOrder(context: Context, orderId: String): CustomerServiceJsonResult = withClient(context) { cookie, clientId ->
-        val response = request("DELETE", "/api/customer-service/orders/${enc(orderId)}/delete?clientId=${enc(clientId)}", cookie)
-        if (response.code !in 200..299) return@withClient authFailure(context, response, "تعذر حذف الأوردر")
+    fun deleteOrder(context: Context, orderId: String, selectedClientId: String = "", selectedStoreId: String = ""): CustomerServiceJsonResult = withClient(context, selectedClientId) { cookie, clientId ->
+        val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
+        val response = request("DELETE", "/api/customer-service/orders/${enc(orderId)}/delete?clientId=${enc(clientId)}$storeParam", cookie)
+        if (response.code !in 200..299) return@withClient authFailure(context, cookie, response, "تعذر حذف الأوردر")
         CustomerServiceJsonResult(true, "تم حذف الأوردر", json(response))
     }
 
@@ -448,7 +507,7 @@ object KunCustomerServiceApi {
             val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
             val response = request("GET", "/api/orders/${enc(orderId)}/details?clientId=${enc(clientId)}$storeParam", cookie)
             if (KunApi.sessionCookie(context) != cookie) return CustomerServiceJsonResult(false, "تغيّرت جلسة الحساب")
-            if (response.code !in 200..299) return authFailure(context, response, "تعذر تحميل تفاصيل الطلب")
+            if (response.code !in 200..299) return authFailure(context, cookie, response, "تعذر تحميل تفاصيل الطلب")
             CustomerServiceJsonResult(true, "تم تحميل تفاصيل الطلب", json(response))
         }.getOrElse { CustomerServiceJsonResult(false, "تعذر الاتصال بكن أونلاين") }
     }
@@ -462,8 +521,16 @@ object KunCustomerServiceApi {
             if (clientId.isBlank()) return CustomerServiceEditorData(false, "تعذر تحديد حساب المتجر")
             val storeParam = if (selectedStoreId.isBlank()) "" else "&storeId=${enc(selectedStoreId)}"
             val detailsResponse = request("GET", "/api/orders/${enc(orderId)}/details?clientId=${enc(clientId)}$storeParam", cookie)
+            if (detailsResponse.code == 401) {
+                KunApi.onUnauthorized(context, cookie)
+                return CustomerServiceEditorData(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
+            }
             if (detailsResponse.code !in 200..299) return CustomerServiceEditorData(false, errorMessage(detailsResponse, "تعذر تحميل تفاصيل الأوردر"))
             val historyResponse = request("GET", "/api/customer-service/orders/${enc(orderId)}/history?clientId=${enc(clientId)}$storeParam", cookie)
+            if (historyResponse.code == 401) {
+                KunApi.onUnauthorized(context, cookie)
+                return CustomerServiceEditorData(false, "انتهت الجلسة — سجّل الدخول مرة أخرى")
+            }
             if (requireHistory && historyResponse.code !in 200..299) return CustomerServiceEditorData(false, errorMessage(historyResponse, "تعذر تحميل سجل J&T؛ حاول مجددًا قبل تعديل الشحن"))
             val historyOrder = if (historyResponse.code in 200..299) json(historyResponse).optJSONObject("order") ?: JSONObject() else JSONObject()
             val details = json(detailsResponse)
@@ -487,7 +554,7 @@ object KunCustomerServiceApi {
             payload.put("clientId", clientId)
             if (selectedStoreId.isNotBlank()) payload.put("storeId", selectedStoreId)
             val response = request("PATCH", "/api/customer-service/orders/${enc(orderId)}/edit?clientId=${enc(clientId)}$storeParam", cookie, payload)
-            if (response.code !in 200..299) return authFailure(context, response, "تعذر حفظ تعديلات الأوردر")
+            if (response.code !in 200..299) return authFailure(context, cookie, response, "تعذر حفظ تعديلات الأوردر")
             CustomerServiceJsonResult(true, "تم تعديل الأوردر", json(response))
         }.getOrElse { CustomerServiceJsonResult(false, "تعذر الاتصال بكن أونلاين") }
     }
@@ -551,13 +618,16 @@ internal fun csOrderFromAlert(row: JSONObject): CsOrderUi? {
     val storeId = row.optString("storeId")
     if (id.isBlank() || clientId.isBlank() || storeId.isBlank()) return null
     val createdAt = row.optString("createdAt")
+    val cairoDate = runCatching {
+        Instant.parse(createdAt).atZone(ZoneId.of("Africa/Cairo")).toLocalDate().toString()
+    }.getOrElse { createdAt.take(10) }
     return CsOrderUi(
         id = id,
         clientId = clientId,
         storeId = storeId,
         storeName = row.optString("storeName").ifBlank { "متجر" },
         ref = row.optString("ref"),
-        date = createdAt.take(10),
+        date = cairoDate,
         createdAt = createdAt,
         name = row.optString("customerName"),
         phone = row.optString("customerPhone"),

@@ -93,6 +93,7 @@ private object GlobalOrderSearchApi {
             val conn = (URL("https://app.kun-online.com" + path).openConnection() as HttpURLConnection)
             try {
                 conn.requestMethod = "GET"
+                conn.instanceFollowRedirects = false
                 conn.connectTimeout = 7_000
                 conn.readTimeout = 12_000
                 conn.setRequestProperty("Accept", "application/json")
@@ -100,11 +101,13 @@ private object GlobalOrderSearchApi {
                 conn.setRequestProperty("X-Kun-Mobile", "native-android/${BuildConfig.VERSION_NAME}")
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val data = JSONObject(stream?.bufferedReader()?.use { it.readText() }.orEmpty())
+                val rawBody = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code == 401) KunApi.onUnauthorized(context, cookie)
+                val data = runCatching { JSONObject(rawBody) }.getOrDefault(JSONObject())
                 if (KunApi.sessionCookie(context) != cookie)
                     return GlobalSearchPage(false, error = "تغيّرت جلسة الحساب")
                 if (code !in 200..299)
-                    return GlobalSearchPage(false, error = data.optString("error").ifBlank { "تعذر البحث عن الطلبات" })
+                    return GlobalSearchPage(false, error = data.optString("error").ifBlank { if (code == 401) "انتهت الجلسة — سجّل الدخول مرة أخرى" else "تعذر البحث عن الطلبات" })
                 val rows = data.optJSONArray("orders") ?: JSONArray()
                 val items = buildList {
                     for (index in 0 until rows.length()) {
@@ -154,9 +157,10 @@ fun GlobalOrderSearchDialog(
     var hasMore by remember { mutableStateOf(false) }
     var offset by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf("") }
+    var retryNonce by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<GlobalOrderSearchItem?>(null) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, retryNonce) {
         val q = query.trim()
         items = emptyList()
         hasMore = false
@@ -228,7 +232,7 @@ fun GlobalOrderSearchDialog(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(error, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { query = query.trim() + " " }) { Text("إعادة المحاولة") }
+                            TextButton(onClick = { retryNonce++ }) { Text("إعادة المحاولة") }
                         }
                         items.isEmpty() -> Text(
                             "لا توجد طلبات مطابقة للبحث",
