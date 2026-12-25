@@ -11,7 +11,7 @@ if(!base)throw new Error('Usage: node scripts/browser-preview-breakdown-controls
 const target=fileURLToPath(new URL('./browser-preview-breakdown-controls-once.mjs',import.meta.url));
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const tail=(value,max=8000)=>String(value||'').slice(-max);
-const transient=/CDP timeout|CDP connect|Chrome DevTools unavailable|Browser wait failed|ECONNRESET|ETIMEDOUT|socket hang up|Target closed|WebSocket/i;
+const transient=/CDP timeout|CDP connect|Chrome DevTools unavailable|Browser wait failed|ECONNRESET|ETIMEDOUT|socket hang up|Target closed|WebSocket|Kun Online module load failed/i;
 
 function runIsolated(attempt){
   return new Promise((resolve,reject)=>{
