@@ -25,24 +25,38 @@ export function isDisposableIsolatedQaDatabase(database){
     !liveIds.has(uuid)&&name!=='kunonline'&&name!=='kunonline-preview';
 }
 async function cleanupStaleIsolatedQa(api,keepName=''){
-  const list=await api('GET','d1/database').catch(()=>[]);
-  const stale=(Array.isArray(list)?list:[]).filter(db=>isDisposableIsolatedQaDatabase(db)&&db.name!==keepName);
+  const all=[];
+  for(let page=1;page<=10;page++){
+    const batch=await api('GET',`d1/database?page=${page}&per_page=100`).catch(()=>[]);
+    if(!Array.isArray(batch)||!batch.length)break;
+    all.push(...batch);
+    if(batch.length<100)break;
+  }
+  const stale=all.filter(db=>isDisposableIsolatedQaDatabase(db)&&db.name!==keepName);
   let deletedD1=0;
+  const deleteErrors=[];
   for(const db of stale){
     const syncName=db.name.replace(/^kunonline-isolated-qa-/,'kunonline-isolated-qa-sync-');
     await api('DELETE',`workers/scripts/${syncName}`).catch(()=>null);
     await api('DELETE',`workers/scripts/${db.name}`).catch(()=>null);
-    const removed=await api('DELETE',`d1/database/${db.uuid}`).then(()=>true).catch(()=>false);
-    if(removed)deletedD1++;
+    try{
+      await api('DELETE',`d1/database/${db.uuid}`);
+      deletedD1++;
+    }catch(err){
+      deleteErrors.push(String(err?.message||'DELETE_FAILED'));
+    }
   }
-  return {scanned:Array.isArray(list)?list.length:0,staleFound:stale.length,deletedD1};
+  const otherCount=all.filter(db=>!isDisposableIsolatedQaDatabase(db)&&!liveIds.has(String(db?.uuid||''))).length;
+  const summary={scanned:all.length,staleFound:stale.length,deletedD1,otherNonLiveCount:otherCount,deleteErrors:deleteErrors.slice(0,5)};
+  console.log(JSON.stringify({kind:'ISOLATED_QA_STALE_CLEANUP',summary}));
+  return summary;
 }
 
 async function main(){
   const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN,runId=process.env.GITHUB_RUN_ID;
   if(!/^[a-f0-9]{32}$/i.test(account||'')||!token||!/^\d{1,20}$/.test(runId||''))throw new Error('QA_RUNTIME_UNAVAILABLE');
   const api=async(method,path,body)=>{
-    if(!/^[A-Za-z0-9_\/-]+$/.test(path))throw new Error('QA_INVALID_API_PATH');
+    if(!/^[A-Za-z0-9_\/-]+(?:\?[A-Za-z0-9_=&-]+)?$/.test(path))throw new Error('QA_INVALID_API_PATH');
     const response=await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/${path}`,{
       method,redirect:'error',signal:AbortSignal.timeout(30000),
       headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
