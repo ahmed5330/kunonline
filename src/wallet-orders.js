@@ -144,8 +144,8 @@ export async function reconcileUnbilledOrders(env,{clientId=null,limit=100}={}){
   // Also never sweep an unbilled order that existed before a topup restored an
   // exhausted wallet: those historical orders require manual ledger review.
   let sql=`SELECT o.id FROM orders o JOIN wallet_accounts w ON w.client_id=o.client_id AND w.billing_version='v27' AND w.status='active' AND w.balance>0
-    LEFT JOIN order_billing b ON b.order_id=o.id
-    WHERE o.rowid>COALESCE(w.billing_start_rowid,0) AND b.order_id IS NULL
+    WHERE o.rowid>COALESCE(w.billing_start_rowid,0)
+      AND NOT EXISTS (SELECT 1 FROM order_billing b WHERE b.order_id=o.id)
       AND NOT EXISTS (SELECT 1 FROM order_duplicate_links dup WHERE dup.duplicate_order_id=o.id)
       AND NOT EXISTS (
         SELECT 1 FROM wallet_log t
