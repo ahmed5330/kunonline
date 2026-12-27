@@ -89,7 +89,7 @@
     "test:easyorders-d1-readonly": "node scripts/easyorders-d1-aggregate-readonly-test.mjs && node scripts/easyorders-d1-diagnose-only-flow-test.mjs && node scripts/easyorders-provider-waiting-release-gate-test.mjs"
   },
   "devDependencies": {
-    "wrangler": "4.151.0"
+    "wrangler": "4.173.1"
   },
   "overrides": {
     "undici": "7.30.1"
