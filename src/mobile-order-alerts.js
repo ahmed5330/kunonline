@@ -41,10 +41,11 @@ export async function handleMobileOrderAlerts({request,env,delegate,clock=()=>ne
         o.name AS customerName,o.phone AS customerPhone,o.product AS productName,
         o.product_note AS productNote,o.qty AS quantity,o.total AS total,o.gov AS governorate
       FROM orders o WHERE (${where})
+      AND o.created_at >= ?
       AND (o.created_at > ? OR (o.created_at = ? AND o.id > ?))
       AND o.created_at <= ?
       ORDER BY o.created_at ASC,o.id ASC LIMIT 51`;
-    const page=await env.DB.prepare(query).bind(...bindings,after,after,afterId,until).all();
+    const page=await env.DB.prepare(query).bind(...bindings,after,after,after,afterId,until).all();
     rows.push(...(page.results||[]));
   }
   rows.sort((a,b)=>clean(a.createdAt).localeCompare(clean(b.createdAt))||clean(a.id).localeCompare(clean(b.id)));
